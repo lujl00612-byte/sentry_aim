@@ -2,6 +2,7 @@
 #define RM_UTILS_TRAJECTORY_COMPENSATOR_HPP_
 
 #include <Eigen/Dense>
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <tuple>
@@ -21,8 +22,9 @@ constexpr double g = 9.781;
 //大弹丸k = 0.00556，发光大弹丸k = 0.00530，小弹丸k = 0.01903
 
 struct Trajectory {
-    double pitch_angle;
+    double pitch_angle{0.0};
     std::vector<std::pair<double, double>> points;
+    double flying_time{0.0};
 };
 /**
  * @brief 计算弹道补偿角度和弹道轨迹
@@ -32,84 +34,128 @@ struct Trajectory {
  * @param[in] offsets 偏移量
  * @return Trajectory
  */
-inline auto calculateTrajectory(const Eigen::Vector3d& pose, 
+inline Trajectory calculateTrajectory(const Eigen::Vector3d& pose,
                         double shoot_speed, const std::string& type,
-                        const Eigen::Vector3d& offsets = Eigen::Vector3d::Zero()) {
+                        const Eigen::Vector3d& offsets = Eigen::Vector3d::Zero()) noexcept {
+    (void)offsets;
     //TODO:根据陀螺仪安装位置调整距离求解方式
     //使用最新的弹速而不是时间戳对其的弹速
-    double k = [&]() -> double {
+    if (!pose.allFinite()) {
+        return Trajectory{0.0, {}, 0.0};
+    }
+
+    const double high = pose[2];
+    const double distance_x = std::hypot(pose[0], pose[1]);
+
+    if (!std::isfinite(shoot_speed) || shoot_speed <= 0.1) {
+        const double geom_pitch = (distance_x < 1e-6 && std::abs(high) < 1e-6)
+            ? 0.0
+            : std::atan2(high, distance_x) * 180.0 / M_PI;
+        return Trajectory{geom_pitch, {}, 0.0};
+    }
+
+    if (distance_x < 1e-4) {
+        const double geom_pitch = (std::abs(high) < 1e-6)
+            ? 0.0
+            : (high > 0.0 ? 90.0 : -90.0);
+        return Trajectory{geom_pitch, {}, std::abs(high) / shoot_speed};
+    }
+
+    const double k = [&]() -> double {
         if (type == "small") return k_small;
         if (type == "big") return k_big;
         if (type == "shine_big") return k_shine_big;
-        throw std::runtime_error("Invalid type of ball: " + type);
+        return k_small;
     }();
+
     std::vector<std::pair<double, double>> trajectory_points;
-    trajectory_points.reserve(static_cast<size_t>(R_K_iter) * static_cast<size_t>(max_iter));
+    trajectory_points.reserve(static_cast<size_t>(R_K_iter));
     const double x_offset = 0.0;
     const double y_offset = 0.0;
     const double z_offset = 0.0;
     const double new_shoot_speed = shoot_speed;
-    const double high = pose[2];
     double OffsetedHigh = high + z_offset;
-    const double distance_x = std::hypot(pose[0], pose[1]);
     const double pitch = std::atan2(high, distance_x) * 180.0 / M_PI;
-    auto pitch_new = pitch;
+    double pitch_new = std::clamp(pitch, -80.0, 80.0);
+    double flying_time = 0.0;
+
     //开始使用龙格库塔法求解弹道补偿
     for (int i = 0; i < max_iter; i++) {
         //TODO:可以考虑将迭代起点改为世界坐标系下的枪口位置
         //初始化
         trajectory_points.clear();
+        flying_time = 0.0;
         double x = x_offset;
         double y = y_offset;
-        const double pitch_rad = pitch_new * M_PI / 180.0;
+        const double clamped_pitch = std::clamp(pitch_new, -80.0, 80.0);
+        const double pitch_rad = clamped_pitch * M_PI / 180.0;
         double p = std::tan(pitch_rad);
         const double v = new_shoot_speed;
         const double p2 = p * p;
-        double u = v / std::sqrt(1.0 + p2);
+        double u = std::max(v / std::sqrt(1.0 + p2), 1e-3);
         const double delta_x = distance_x / static_cast<double>(R_K_iter);
+        const double half_dx = delta_x * 0.5;
+        const double sixth_dx = delta_x / 6.0;
+
         for (int j = 0; j < R_K_iter; j++) {
-            const double sqrt_1_p2 = std::sqrt(1.0 + p * p);
-            const double u2 = u * u;
-            const double half_dx = delta_x * 0.5;
-            const double k1_u = -k * u * sqrt_1_p2;
-            const double k1_p = -g / u2;
-            const double k1_u_sum = u + k1_u * half_dx;
-            const double k1_p_sum = p + k1_p * half_dx;
+            const double u1 = std::max(u, 1e-3);
+            const double p1 = p;
+            const double sqrt_1_p2 = std::sqrt(1.0 + p1 * p1);
+            const double k1_u = -k * u1 * sqrt_1_p2;
+            const double k1_p = -g / (u1 * u1);
+            const double k1_u_sum = std::max(u1 + k1_u * half_dx, 1e-3);
+            const double k1_p_sum = p1 + k1_p * half_dx;
 
             const double sqrt_1_p2_k2 = std::sqrt(1.0 + k1_p_sum * k1_p_sum);
             const double k2_u = -k * k1_u_sum * sqrt_1_p2_k2;
             const double k2_p = -g / (k1_u_sum * k1_u_sum);
-            const double k2_u_sum = u + k2_u * half_dx;
-            const double k2_p_sum = p + k2_p * half_dx;
+            const double k2_u_sum = std::max(u1 + k2_u * half_dx, 1e-3);
+            const double k2_p_sum = p1 + k2_p * half_dx;
 
             const double sqrt_1_p2_k3 = std::sqrt(1.0 + k2_p_sum * k2_p_sum);
             const double k3_u = -k * k2_u_sum * sqrt_1_p2_k3;
             const double k3_p = -g / (k2_u_sum * k2_u_sum);
-            const double k3_u_sum = u + k3_u * half_dx;
-            const double k3_p_sum = p + k3_p * half_dx;
+            const double k3_u_sum = std::max(u1 + k3_u * delta_x, 1e-3);
+            const double k3_p_sum = p1 + k3_p * delta_x;
 
             const double sqrt_1_p2_k4 = std::sqrt(1.0 + k3_p_sum * k3_p_sum);
             const double k4_u = -k * k3_u_sum * sqrt_1_p2_k4;
             const double k4_p = -g / (k3_u_sum * k3_u_sum);
 
-            const double sixth_dx = delta_x / 6.0;
-            u += sixth_dx * (k1_u + 2.0 * k2_u + 2.0 * k3_u + k4_u);
-            p += sixth_dx * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p);
+            u = std::max(u1 + sixth_dx * (k1_u + 2.0 * k2_u + 2.0 * k3_u + k4_u), 1e-3);
+            p = p1 + sixth_dx * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p);
+
+            flying_time += sixth_dx * (1.0 / u1 + 2.0 / k1_u_sum + 2.0 / k2_u_sum + 1.0 / k3_u_sum);
 
             x += delta_x;
-            y += p * delta_x;
+            y += sixth_dx * (p1 + 2.0 * k1_p_sum + 2.0 * k2_p_sum + k3_p_sum);
             trajectory_points.emplace_back(x, y);
         }
+
+        if (!std::isfinite(y) || !std::isfinite(flying_time)) {
+            pitch_new = pitch;
+            flying_time = std::hypot(distance_x, high) / shoot_speed;
+            break;
+        }
+
         //评估迭代结果,若小于迭代精度需求则停止迭代
         const double error = high - y;
         if (std::abs(error) <= stop_error) {
+            pitch_new = clamped_pitch;
             break;
         } else {
             OffsetedHigh += error;
-            pitch_new = std::atan2(OffsetedHigh, distance_x) * 180.0 / M_PI;
+            pitch_new = std::clamp(std::atan2(OffsetedHigh, distance_x) * 180.0 / M_PI, -80.0, 80.0);
         }
     }
-    return Trajectory{pitch_new, trajectory_points};
+
+    if (!std::isfinite(pitch_new)) {
+        pitch_new = pitch;
+    }
+    if (!std::isfinite(flying_time) || flying_time < 0.0) {
+        flying_time = std::hypot(distance_x, high) / shoot_speed;
+    }
+    return Trajectory{pitch_new, std::move(trajectory_points), flying_time};
 }
 
 inline double getFlyingTime(const Eigen::Vector3d& target, double velocity) noexcept {
@@ -121,6 +167,12 @@ inline double getFlyingTime(const Eigen::Vector3d& target, double velocity) noex
     const double distance = std::hypot(target[0], target[1]);
     const double angle = std::atan2(target[2], distance);
     return distance / (velocity * std::cos(angle));
+}
+
+inline double solve_flying_time(const Eigen::Vector3d& pose,
+                                double shoot_speed,
+                                const std::string& type) noexcept {
+    return calculateTrajectory(pose, shoot_speed, type).flying_time;
 }
 
 //return: yaw 角度制

@@ -41,9 +41,9 @@ public:
     ~RMAngleSolver() = default;
 
 private:
-    void angleSolverCallBack(const auto_aim_interfaces::msg::TrackerTarget::SharedPtr msg);
+    void angleSolverCallBack(const auto_aim_interfaces::msg::TrackerTarget::ConstSharedPtr msg);
 
-    void robotStatusCallBack(const auto_aim_interfaces::msg::RecieveData::SharedPtr msg);
+    void robotStatusCallBack(const auto_aim_interfaces::msg::RecieveData::ConstSharedPtr msg);
 
     /**
      * @brief 根据目标的运动状态和自己云台的运动状态选择打击装甲板
@@ -84,24 +84,24 @@ private:
     std::shared_ptr<tf2_ros::TransformListener> tf2_listener_;
 
     std::unique_ptr<AngleSolver> angle_solver_;
-    int program_mode_;
-    bool debug_;
+    int program_mode_{MODE::INFANTRY_MODE};
+    bool debug_{true};
 
-    double default_small_shoot_speed_;
-    double default_big_shoot_speed_;
+    double default_small_shoot_speed_{23.0};
+    double default_big_shoot_speed_{15.5};
 
-    Eigen::Vector3d target_pose;
-    bool enable_shoot_;
+    Eigen::Vector3d target_pose{Eigen::Vector3d::Zero()};
+    bool enable_shoot_{false};
 
     // bool active_enemy_mode_;
     // double active_enemy_thres_;
     // double inactive_enemy_thres_;
 
-    double robot_pitch_;
-    double robot_yaw_;
+    double robot_pitch_{0.0};
+    double robot_yaw_{0.0};
     GimbalPose mpc_predict_gimbal_pose_;
-    double dt_;
-    int mode;
+    double dt_{0.0};
+    int mode{0};
 
     std::vector<std::string> class_names_;
     std::unordered_map<std::string, int> label_to_id_;
