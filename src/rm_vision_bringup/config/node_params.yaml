@@ -73,9 +73,44 @@
 /armor_tracker:
   ros__parameters:
     target_frame: odom_aim
-    max_armor_distance: 8.0
+    max_armor_distance: 8.0   # 英雄远距离吊射/狙击可调至 12.0~15.0
+    max_armor_z: 2.5          # 非前哨站目标最大高度差过滤(m)，高打低/低打高可放宽
     debug: true
-  
+
+    ######## 整车观测模型 (打车 EKF) #########
+    EnemyModel:
+      # 自适应平移过程噪声 [q_xy_min, q_xy_max]：静止时偏小更稳，机动时偏大更快响应
+      q_xy_max: 10.0
+      q_xy_min: 1.0
+      q_z: 0.05
+      q_orient_yaw: 20.0
+      q_radius: 0.01
+      q_dz: 0.01
+
+      # 观测噪声方差
+      r_yaw: 0.005
+      r_picth: 0.005
+      r_distance: 0.01
+      r_orient_yaw: 0.05
+
+      # 状态机与匹配阈值
+      lost_time_thres: 0.5          # 允许短暂丢失/遮挡的时间(s)
+      change_target_time_thres: 0.3 # 切换目标的时间阈值(s)
+      tracking_thres: 3             # 连续匹配帧数达到后进入 TRACKING
+      yaw_diff_thres: 1.0           # 单帧朝向角匹配门限(rad)
+      position_diff_thres: 0.8      # 单帧位置匹配门限(m)
+      default_radius: 0.26          # 初始车辆半径先验(m)
+      min_radius: 0.15
+      max_radius: 0.45
+      max_dz: 0.25                  # 奇偶装甲板最大高度差限幅(m)
+
+    ######## 整车加速度模型 #########
+    AcceleratorModel:
+      q_v: 0.01
+      q_a: 0.1
+      q_v_a: 0.01
+      r_v: 0.05
+
     ######## 前哨站观测模型 #########
     OutpostModel:
       # @brief 旋转角度过程噪声
@@ -141,6 +176,9 @@
     yaw_offset: -0.3
     pitch_offset: -0.5 
     #常量，和弹丸有关
+    #未收到有效实测弹速时的兜底默认弹速(m/s)
+    default_small_shoot_speed: 23.0
+    default_big_shoot_speed: 15.5
     #自瞄发送指令到电控收到的延时
     send_to_fire: 0.085 #0.055
     # 是否跟随装甲板中心
@@ -165,15 +203,14 @@
     active_enemy_thres: 1.5
     #小陀螺模型失活角速度阈值,弧度制
     inactive_enemy_thres: 0.5
-    #云台击发最大跟踪容忍误差系数（因为是用当前云台位姿去限制未来云台位姿，
-    # 所以这个值要设大一点，防止离远了超前预测打不到）
-    max_tracking_error: 4.0
+    #云台击发最大跟踪容忍误差系数（英雄建议 1.0~1.5 保证高命中率，步兵/哨兵可放宽至 3.0~4.0）
+    max_tracking_error: 1.5
     #云台击发装甲板丢失最大容忍时间，秒制
     lost_time_thres: 0.2
     #自动击发时目标装甲板绝对偏角最大值，角度制
     aim_angle_tolerance: 20.
-    #前哨模式自动击发时目标装甲板绝对偏角最大值，角度制
-    outpost_aim_angle_tolerance: 40.
+    #前哨模式自动击发时目标装甲板绝对偏角最大值，角度制（英雄建议 20~30 度）
+    outpost_aim_angle_tolerance: 30.
     #锁中心的装甲板旋转角度阈值，角度制
     aim_center_angle_tolerance: 6.
     #射击弹频率阈值，高于该阈值使用云台回转火控
