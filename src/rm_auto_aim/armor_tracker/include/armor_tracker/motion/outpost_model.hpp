@@ -149,23 +149,23 @@ public:
     ExtendedKalmanFilter ekf;
     OutpostKF omega_kf; //用来判断前哨站旋转方向
 
-    Direction outpost_direction_;
+    Direction outpost_direction_{Direction::UNKNOWN};
     std::vector<double> direction_data_; 
 
-    TrackerState tracker_state;
+    TrackerState tracker_state{LOST};
 
     Eigen::VectorXd measurement;
     Eigen::VectorXd pri_estimation;
     Eigen::VectorXd post_estimation;
 
-    bool is_fit_v_yaw;//是否拟合转速，否则使用先验值
+    bool is_fit_v_yaw{false};//是否拟合转速，否则使用先验值
 
-    bool matched;
-    int detect_count;
-    double lost_count;
-    int tracking_thres;
-    double lost_thres;
-    int mismatch_count;
+    bool matched{false};
+    int detect_count{0};
+    double lost_count{0.0};
+    int tracking_thres{1};
+    double lost_thres{0.3};
+    int mismatch_count{0};
 
     double min_dz_thres;
     double max_dz_thres;

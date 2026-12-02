@@ -1,6 +1,7 @@
 #include "armor_tracker/tracker_node.hpp"
 
 // STD
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -9,8 +10,9 @@ ArmorTrackerNode::ArmorTrackerNode(const rclcpp::NodeOptions &options)
 : Node("armor_tracker", options) {
     RCLCPP_INFO(this->get_logger(), "Starting TrackerNode!");
 
-    // Maximum allowable armor distance in the XOY plane
+    // Maximum allowable armor distance in the XOY plane & height filter
     max_armor_distance_ = this->declare_parameter("max_armor_distance", 10.0);
+    max_armor_z_ = this->declare_parameter("max_armor_z", 2.5);
 
     debug_ = this->declare_parameter("debug", true);
     odom_aim_frame_ = this->declare_parameter("target_frame_odom_aim", "odom_aim");
@@ -19,26 +21,31 @@ ArmorTrackerNode::ArmorTrackerNode(const rclcpp::NodeOptions &options)
     tracker_ = std::make_unique<Tracker>();
     tracker_->outpost_model->tracking_thres = this->declare_parameter("OutpostModel.tracking_thres", 1);
 
-    // Armor model
-
-
-
     // Enemy model
-    // tracker_->enemy_model->q_xy_max = declare_parameter("EnemyModel.q_xy_max", 10.0);
-    // tracker_->enemy_model->q_xy_min = declare_parameter("EnemyModel.q_xy_min", 10.0);
-    // tracker_->enemy_model->q_z = declare_parameter("EnemyModel.q_z", 10.0);
-    // tracker_->enemy_model->q_orient_yaw = declare_parameter("EnemyModel.q_orient_yaw", 10.0);
-    // tracker_->enemy_model->q_radius = declare_parameter("EnemyModel.q_radius", 10.0);
-    // tracker_->enemy_model->q_dz = declare_parameter("EnemyModel.q_dz", 10.0);
-    // tracker_->enemy_model->r_yaw = declare_parameter("EnemyModel.r_yaw", 0.001);
-    // tracker_->enemy_model->r_picth = declare_parameter("EnemyModel.r_picth", 0.001);
-    // tracker_->enemy_model->r_distance = declare_parameter("EnemyModel.r_distance", 0.001);
+    tracker_->enemy_model->q_xy_max = declare_parameter("EnemyModel.q_xy_max", 10.0);
+    tracker_->enemy_model->q_xy_min = declare_parameter("EnemyModel.q_xy_min", 1.0);
+    tracker_->enemy_model->q_z = declare_parameter("EnemyModel.q_z", 0.05);
+    tracker_->enemy_model->q_orient_yaw = declare_parameter("EnemyModel.q_orient_yaw", 20.0);
+    tracker_->enemy_model->q_radius = declare_parameter("EnemyModel.q_radius", 0.01);
+    tracker_->enemy_model->q_dz = declare_parameter("EnemyModel.q_dz", 0.01);
+    tracker_->enemy_model->r_yaw = declare_parameter("EnemyModel.r_yaw", 0.005);
+    tracker_->enemy_model->r_picth = declare_parameter("EnemyModel.r_picth", 0.005);
+    tracker_->enemy_model->r_distance = declare_parameter("EnemyModel.r_distance", 0.01);
+    tracker_->enemy_model->r_orient_yaw = declare_parameter("EnemyModel.r_orient_yaw", 0.05);
+    lost_time_thres_enemy = declare_parameter("EnemyModel.lost_time_thres", 0.5);
+    tracker_->enemy_model->tracking_thres = declare_parameter("EnemyModel.tracking_thres", 3);
+    tracker_->enemy_model->yaw_diff_thres = declare_parameter("EnemyModel.yaw_diff_thres", 1.0);
+    tracker_->enemy_model->position_diff_thres = declare_parameter("EnemyModel.position_diff_thres", 0.8);
+    tracker_->enemy_model->default_radius = declare_parameter("EnemyModel.default_radius", 0.26);
+    tracker_->enemy_model->min_radius = declare_parameter("EnemyModel.min_radius", 0.15);
+    tracker_->enemy_model->max_radius = declare_parameter("EnemyModel.max_radius", 0.45);
+    tracker_->enemy_model->max_dz = declare_parameter("EnemyModel.max_dz", 0.25);
 
     // Accelerator Model
-    // tracker_->accelerator_model->q_v = declare_parameter("AcceleratorModel.q_v", 0.01);
-    // tracker_->accelerator_model->q_a = declare_parameter("AcceleratorModel.q_a", 0.01);
-    // tracker_->accelerator_model->q_v_a = declare_parameter("AcceleratorModel.q_v_a", 0.01);
-    // tracker_->accelerator_model->r_v = declare_parameter("AcceleratorModel.r_v", 0.01);
+    tracker_->accelerator_model->q_v = declare_parameter("AcceleratorModel.q_v", 0.01);
+    tracker_->accelerator_model->q_a = declare_parameter("AcceleratorModel.q_a", 0.1);
+    tracker_->accelerator_model->q_v_a = declare_parameter("AcceleratorModel.q_v_a", 0.01);
+    tracker_->accelerator_model->r_v = declare_parameter("AcceleratorModel.r_v", 0.05);
 
     change_target_time_thres = declare_parameter("EnemyModel.change_target_time_thres", 0.3);
 
@@ -200,8 +207,7 @@ armors_msg->armors.erase(
     std::remove_if(
         armors_msg->armors.begin(), armors_msg->armors.end(),
         [this](const auto_aim_interfaces::msg::Armor &armor) {
-                return (abs(armor.pose.position.z) > 1.2 && armor.number !="outpost")||
-                // return (abs(armor.pose.position.z) > 5 && armor.number !="outpost")||
+                return (std::abs(armor.pose.position.z) > max_armor_z_ && armor.number != "outpost") ||
                 Eigen::Vector2d(armor.pose.position.x, armor.pose.position.y).norm() >
                 max_armor_distance_;
             }),
@@ -221,12 +227,12 @@ armors_msg->armors.erase(
     // RCLCPP_INFO(this->get_logger(), "armorsCallback dt: %f", dt_);
     last_time_ = time;
     tracker_->dt = dt_;
-    // tracker_->enemy_model->lost_thres = lost_time_thres_enemy;
+    tracker_->enemy_model->lost_thres = lost_time_thres_enemy;
     tracker_->outpost_model->lost_thres = lost_time_thres_outpost;
     tracker_->change_armor_thres = change_target_time_thres;
     //判断是否处于跟踪状态
-    bool tracked_state = (tracker_->outpost_model->tracker_state != LOST);
-                    // || (tracker_->enemy_model->tracker_state != LOST) ;
+    bool tracked_state = (tracker_->outpost_model->tracker_state != LOST) ||
+                         (tracker_->enemy_model->tracker_state != LOST);
     //寻找跟踪目标
     bool success = tracker_->findTrackedArmor(armors_msg,tracked_state);
     // std::cout<<"success "<<success<<std::endl;
@@ -281,23 +287,62 @@ armors_msg->armors.erase(
                 outpose_armor_pub_->publish(outpose_info);
             }
         }
+    } else {
+        // EnemyModel 分支
+        if (tracker_->enemy_model->tracker_state == TEMP_LOST ||
+            tracker_->enemy_model->tracker_state == TRACKING) {
+            const auto &pri = tracker_->enemy_model->pri_estimation;
+            const auto &post = tracker_->enemy_model->post_estimation;
+
+            // 先验估计
+            tracker_predict.enemy.position.x = pri[0];
+            tracker_predict.enemy.position.y = pri[2];
+            tracker_predict.enemy.position.z = pri[4];
+            tracker_predict.enemy.velocity.x = pri[1];
+            tracker_predict.enemy.velocity.y = pri[3];
+            tracker_predict.enemy.velocity.z = pri[5];
+            tracker_predict.enemy.orient_yaw = pri[6];
+            tracker_predict.enemy.v_yaw = pri[7];
+            tracker_predict.enemy.radius_1 = pri[8];
+            tracker_predict.enemy.radius_2 = pri[9];
+            tracker_predict.enemy.dz = pri[10];
+
+            // 后验估计
+            tracker_target.id = tracker_->trackered_enemy_id;
+            tracker_target.type = tracker_->trackered_armor_type;
+            tracker_target.armors_num = tracker_->enemy_armor_num;
+            tracker_target.dt = dt_;
+            tracker_target.lost_time = tracker_->enemy_model->lost_count;
+            tracker_target.match_state = tracker_->match_state;
+
+            tracker_target.enemy.position.x = post[0];
+            tracker_target.enemy.position.y = post[2];
+            tracker_target.enemy.position.z = post[4];
+            tracker_target.enemy.velocity.x = post[1];
+            tracker_target.enemy.velocity.y = post[3];
+            tracker_target.enemy.velocity.z = post[5];
+            tracker_target.enemy.a_x = tracker_->accelerator_model->getAx();
+            tracker_target.enemy.a_y = tracker_->accelerator_model->getAy();
+            tracker_target.enemy.orient_yaw = post[6];
+            tracker_target.enemy.v_yaw = post[7];
+            tracker_target.enemy.radius_1 = post[8];
+            tracker_target.enemy.radius_2 = post[9];
+            tracker_target.enemy.dz = post[10];
+            tracker_target.enemy.xy_norm = std::hypot(post[0], post[2]);
+            tracker_target.enemy.v_xy_norm = std::hypot(post[1], post[3]);
+            tracker_target.enemy.tracking = true;
+
+            for (size_t i = 0; i < tracker_->tracked_armors.size(); i++) {
+                if (tracker_->tracked_armors[i].index_of_enemy % 2 == 0) {
+                    publishArmorInfo(even_armor_info, static_cast<int>(i));
+                    even_armor_pub_->publish(even_armor_info);
+                } else {
+                    publishArmorInfo(odd_armor_info, static_cast<int>(i));
+                    odd_armor_pub_->publish(odd_armor_info);
+                }
+            }
+        }
     }
-    // else{
-    //     // EnemyModel 分支
-    //     // for(size_t i = 0; i < tracker_->tracked_armors.size(); i++){
-    //     //     if(tracker_->tracked_armors[i].index_of_enemy % 2 == 0){
-    //     //         publishArmorInfo(even_armor_info, i);
-    //     //         even_armor_pub_->publish(even_armor_info);
-    //     //     }else{
-    //     //         publishArmorInfo(odd_armor_info, i);
-    //     //         odd_armor_pub_->publish(odd_armor_info);
-    //     //     }
-    //     // }
-    //     // // 发布enemy model信息
-    //     // if(tracker_->enemy_model->tracker_state == TEMP_LOST || tracker_->enemy_model->tracker_state == TRACKING){
-    //     //     ...
-    //     // }
-    // }
 
     predict_pub_->publish(tracker_predict);
     target_pub_->publish(tracker_target);
@@ -465,45 +510,96 @@ ArmorTrackerNode::onSetParameters(std::vector<rclcpp::Parameter> parameters)
     result.reason = "";
 
     for (const auto &param : parameters) {
-        // EnemyModel 参数
-        // if (param.get_name() == "EnemyModel.q_xy_max") {
-        //     tracker_->enemy_model->q_xy_max = param.as_double();
-        // } ... 
-
-        // OutpostModel 参数
-        if (param.get_name() == "OutpostModel.q_theta") {
+        const auto &name = param.get_name();
+        if (name == "max_armor_distance") {
+            max_armor_distance_ = param.as_double();
+        } else if (name == "max_armor_z") {
+            max_armor_z_ = param.as_double();
+        } else if (name == "EnemyModel.q_xy_max") {
+            tracker_->enemy_model->q_xy_max = param.as_double();
+        } else if (name == "EnemyModel.q_xy_min") {
+            tracker_->enemy_model->q_xy_min = param.as_double();
+        } else if (name == "EnemyModel.q_z") {
+            tracker_->enemy_model->q_z = param.as_double();
+        } else if (name == "EnemyModel.q_orient_yaw") {
+            tracker_->enemy_model->q_orient_yaw = param.as_double();
+        } else if (name == "EnemyModel.q_radius") {
+            tracker_->enemy_model->q_radius = param.as_double();
+        } else if (name == "EnemyModel.q_dz") {
+            tracker_->enemy_model->q_dz = param.as_double();
+        } else if (name == "EnemyModel.r_yaw") {
+            tracker_->enemy_model->r_yaw = param.as_double();
+        } else if (name == "EnemyModel.r_picth") {
+            tracker_->enemy_model->r_picth = param.as_double();
+        } else if (name == "EnemyModel.r_distance") {
+            tracker_->enemy_model->r_distance = param.as_double();
+        } else if (name == "EnemyModel.r_orient_yaw") {
+            tracker_->enemy_model->r_orient_yaw = param.as_double();
+        } else if (name == "EnemyModel.lost_time_thres") {
+            lost_time_thres_enemy = param.as_double();
+            tracker_->enemy_model->lost_thres = lost_time_thres_enemy;
+        } else if (name == "EnemyModel.tracking_thres") {
+            tracker_->enemy_model->tracking_thres = static_cast<int>(param.as_int());
+        } else if (name == "EnemyModel.yaw_diff_thres") {
+            tracker_->enemy_model->yaw_diff_thres = param.as_double();
+        } else if (name == "EnemyModel.position_diff_thres") {
+            tracker_->enemy_model->position_diff_thres = param.as_double();
+        } else if (name == "EnemyModel.default_radius") {
+            tracker_->enemy_model->default_radius = param.as_double();
+        } else if (name == "EnemyModel.min_radius") {
+            tracker_->enemy_model->min_radius = param.as_double();
+        } else if (name == "EnemyModel.max_radius") {
+            tracker_->enemy_model->max_radius = param.as_double();
+        } else if (name == "EnemyModel.max_dz") {
+            tracker_->enemy_model->max_dz = param.as_double();
+        } else if (name == "EnemyModel.change_target_time_thres") {
+            change_target_time_thres = param.as_double();
+        } else if (name == "AcceleratorModel.q_v") {
+            tracker_->accelerator_model->q_v = param.as_double();
+        } else if (name == "AcceleratorModel.q_a") {
+            tracker_->accelerator_model->q_a = param.as_double();
+        } else if (name == "AcceleratorModel.q_v_a") {
+            tracker_->accelerator_model->q_v_a = param.as_double();
+        } else if (name == "AcceleratorModel.r_v") {
+            tracker_->accelerator_model->r_v = param.as_double();
+        } else if (name == "OutpostModel.q_theta") {
             tracker_->outpost_model->q_theta = param.as_double();
-        } else if (param.get_name() == "OutpostModel.q_omega") {
+        } else if (name == "OutpostModel.q_omega") {
             tracker_->outpost_model->q_omega = param.as_double();
-        } else if (param.get_name() == "OutpostModel.q_xy") {
+        } else if (name == "OutpostModel.q_xy") {
             tracker_->outpost_model->q_xy = param.as_double();
-        } else if (param.get_name() == "OutpostModel.q_z") {
+        } else if (name == "OutpostModel.q_z") {
             tracker_->outpost_model->q_z = param.as_double();
-        } else if (param.get_name() == "OutpostModel.q_radius") {
+        } else if (name == "OutpostModel.q_radius") {
             tracker_->outpost_model->q_radius = param.as_double();
-        } else if (param.get_name() == "OutpostModel.q_orient_yaw") {
+        } else if (name == "OutpostModel.q_orient_yaw") {
             tracker_->outpost_model->q_orient_yaw = param.as_double();
-        } else if (param.get_name() == "OutpostModel.q_dz") {
+        } else if (name == "OutpostModel.q_dz") {
             tracker_->outpost_model->q_dz = param.as_double();
-        } else if (param.get_name() == "OutpostModel.r_yaw") {
+        } else if (name == "OutpostModel.r_yaw") {
             tracker_->outpost_model->r_yaw = param.as_double();
-        } else if (param.get_name() == "OutpostModel.r_picth") {
+        } else if (name == "OutpostModel.r_picth") {
             tracker_->outpost_model->r_picth = param.as_double();
-        } else if (param.get_name() == "OutpostModel.r_distance") {
+        } else if (name == "OutpostModel.r_distance") {
             tracker_->outpost_model->r_distance = param.as_double();
-        } else if (param.get_name() == "OutpostModel.r_orient_yaw") {
+        } else if (name == "OutpostModel.r_orient_yaw") {
             tracker_->outpost_model->r_orient_yaw = param.as_double();
-       } else if (param.get_name() == "OutpostModel.yaw_diff_thres") {
-            tracker_->outpost_model->yaw_diff_thres = param.as_double();            
-        } else if (param.get_name() == "OutpostModel.min_dz_thres") {
-            tracker_->outpost_model->min_dz_thres = param.as_double();        
-        } else if (param.get_name() == "OutpostModel.max_dz_thres") {
+        } else if (name == "OutpostModel.lost_time_thres") {
+            lost_time_thres_outpost = param.as_double();
+            tracker_->outpost_model->lost_thres = lost_time_thres_outpost;
+        } else if (name == "OutpostModel.tracking_thres") {
+            tracker_->outpost_model->tracking_thres = static_cast<int>(param.as_int());
+        } else if (name == "OutpostModel.yaw_diff_thres") {
+            tracker_->outpost_model->yaw_diff_thres = param.as_double();
+        } else if (name == "OutpostModel.min_dz_thres") {
+            tracker_->outpost_model->min_dz_thres = param.as_double();
+        } else if (name == "OutpostModel.max_dz_thres") {
             tracker_->outpost_model->max_dz_thres = param.as_double();
-        } else if (param.get_name() == "OutpostModel.position_diff_thres") {
+        } else if (name == "OutpostModel.position_diff_thres") {
             tracker_->outpost_model->position_diff_thres = param.as_double();
-        } else if (param.get_name() == "OutpostModel.max_match_distance") {
+        } else if (name == "OutpostModel.max_match_distance") {
             tracker_->outpost_model->max_match_distance = param.as_double();
-        } else if (param.get_name() == "OutpostModel.is_fit_v_yaw") {
+        } else if (name == "OutpostModel.is_fit_v_yaw") {
             tracker_->outpost_model->is_fit_v_yaw = param.as_bool();
         }
     }

@@ -97,6 +97,8 @@ private:
         on_set_parameters_callback_handle_;
     // Maximum allowable armor distance in the XOY plane
     double max_armor_distance_;
+    // Maximum allowable armor absolute height (m) for non-outpost targets
+    double max_armor_z_;
 
     // The time when the last message was received
     rclcpp::Time last_time_;

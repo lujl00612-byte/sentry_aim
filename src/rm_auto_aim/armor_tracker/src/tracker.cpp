@@ -1,15 +1,21 @@
 #include "armor_tracker/tracker.hpp"
 
+#include <cmath>
+
 namespace rps::auto_aim {
 
 Tracker::Tracker()
 :match_state(MATCH_NONE),
+enemy_armor_num(NORMAL_4),
 changed_tracked_armor(false),
-shoot_speed(23.0)
+change_armor_thres(0.3),
+lost_count(0.0),
+shoot_speed(23.0),
+dt(0.0)
 {
-    // this->enemy_model = std::make_unique<EnemyModel>();
+    this->enemy_model = std::make_unique<EnemyModel>();
     this->outpost_model = std::make_unique<OutpostModel>();
-    // this->accelerator_model = std::make_unique<AcceleratorModel>();
+    this->accelerator_model = std::make_unique<AcceleratorModel>();
     this->small_pts_pnp_ = rps::auto_aim::Armor::buildObjectPoints<cv::Point3f>(SMALL_ARMOR_WIDTH, SMALL_ARMOR_HEIGHT);
     this->large_pts_pnp_ = rps::auto_aim::Armor::buildObjectPoints<cv::Point3f>(LARGE_ARMOR_WIDTH, LARGE_ARMOR_HEIGHT);
 }
@@ -52,72 +58,36 @@ void Tracker::removeZeroPointArmors(auto_aim_interfaces::msg::Armors::SharedPtr 
 // 查找优先级最高的敌人作为跟踪装甲板
 bool Tracker::findTrackedArmor( const auto_aim_interfaces::msg::Armors::SharedPtr & armors_msg,
                                 const bool& tracked_state){
-    
-    // std::cout<<"start findTrackedArmor"<<std::endl;
-    // std::cout<<"tracked_state:"<<tracked_state<<std::endl;
     if(armors_msg->armors.size() == 0){
         match_state = MATCH_NONE;
-        // std::cout<<"no tracked_armor"<<std::endl;
+        changed_tracked_armor = false;
         return false;
     }
     int priority = 0;
     double min_pose_diff = DBL_MAX;
     Armor tracked_armor = armors_msg->armors[0];
-    // TODO：遍历所有装甲板，计算相应装甲板的击打位姿，按与当前位姿差距
-    // 如果优先级为0,就按位姿从小到大进行排序；如果优先级不为零，就先按优先级排序
-    // for (const auto &armor : armors_msg->armors) {
-    //     Eigen::Vector3d xyz = { armor.pose.position.x, 
-    //                             armor.pose.position.y, 
-    //                             armor.pose.position.z};
-    //     GimbalPose target_gimbal_pose = getAngle(xyz, shoot_speed);
-    //     double pose_diff = (target_gimbal_pose - gimbal_pose).norm();
-
-    //     if (armor.priority > priority || 
-    //         (armor.priority == priority && pose_diff < min_pose_diff)) {
-    //         priority = armor.priority;
-    //         min_pose_diff = pose_diff;
-    //         tracked_armor = armor;
-    //     }
-    // }
     for (const auto & armor : armors_msg->armors) {
         //计算装甲板对应云台的pitch和yaw
         Eigen::Vector3d xyz = {armor.pose.position.x, armor.pose.position.y, armor.pose.position.z};
-        GimbalPose target_gimbal_pose = getAngle(xyz,shoot_speed);
-        // double pose_diff = (target_gimbal_pose - gimbal_pose).norm();
-        // std::cout<<"target_gimbal_pose.yaw:"<<target_gimbal_pose.yaw<<std::endl;
-        // std::cout<<"gimbal_pose.yaw:"<<gimbal_pose.yaw<<std::endl;
-        double pose_diff = (target_gimbal_pose - gimbal_pose).norm();
-        if(armor.priority == 0 && pose_diff < min_pose_diff){
+        GimbalPose target_gimbal_pose = getAngle(xyz, shoot_speed);
+        const double yaw_diff = normalize_angle(target_gimbal_pose.yaw - gimbal_pose.yaw);
+        const double pitch_diff = target_gimbal_pose.pitch - gimbal_pose.pitch;
+        const double pose_diff = std::hypot(yaw_diff, pitch_diff);
+
+        if (armor.priority > priority ||
+            (armor.priority == priority && pose_diff < min_pose_diff)) {
+            priority = armor.priority;
             min_pose_diff = pose_diff;
             tracked_armor = armor;
-        }else if(armor.priority >=priority){
-
-            // std::cout<<"id:"<<armor.number<<std::endl;
-            // std::cout<<"pose_diff:"<<pose_diff<<std::endl;
-            // std::cout<<"armor.priority"<<armor.priority<<std::endl;
-            if(armor.priority == 0){
-                if(pose_diff < min_pose_diff){
-                    min_pose_diff = pose_diff;
-                    tracked_armor = armor;
-                    // std::cout<<"armor.id:"<<armor.number<<std::endl;
-                    // std::cout<<"---------------------"<<std::endl;
-                }
-
-            }else if(armor.priority > priority){
-                priority = armor.priority;
-                tracked_armor = armor;
-                // std::cout<<"dzhshizhutou"<<std::endl;
-            }
         }
     }
-    // std::cout<<"==================================="<<std::endl;
     //判断是否切换跟踪目标
-    // std::cout<<"tracked_armor.number:"<<tracked_armor.number<<std::endl;
     if(tracked_armor.number != trackered_enemy_id){
         if(!tracked_state){//不在跟踪状态
             trackered_enemy_id = tracked_armor.number;
             trackered_armor_type = tracked_armor.type;
-            // changed_tracked_armor = true;
+            lost_count = 0.0;
+            changed_tracked_armor = false;
         }else{//在跟踪状态
             lost_count += dt;
             if(lost_count > change_armor_thres){
@@ -126,11 +96,13 @@ bool Tracker::findTrackedArmor( const auto_aim_interfaces::msg::Armors::SharedPt
                     tracked_armor.number.c_str(), lost_count, change_armor_thres);
                 trackered_enemy_id = tracked_armor.number;
                 trackered_armor_type = tracked_armor.type;
+                lost_count = 0.0;
                 changed_tracked_armor = true;
             }
         }
     }else{
-        lost_count = 0;
+        trackered_armor_type = tracked_armor.type;
+        lost_count = 0.0;
         changed_tracked_armor = false;
     }
 
@@ -150,15 +122,12 @@ bool Tracker::updateTrackedArmor(const auto_aim_interfaces::msg::Armors::SharedP
             Eigen::Vector3d xyz = {armor.pose.position.x, armor.pose.position.y, armor.pose.position.z};
             Eigen::Vector3d pyd;
             xyz_to_ypd(xyz,pyd);
-            TrackedArmor a;
+            TrackedArmor a{};
             a.meas = {xyz[0], xyz[1], xyz[2], orient_yaw, pyd[0], pyd[1], pyd[2]};
             a.area = armor.area;
             tracked_armors.push_back(a); // 根据跟踪装甲板的id，将装甲板加入跟踪列表
         }
     }
-        // if(tracked_armors.size() > 1)
-    // std::cout<<"updateTrackedArmor-------tracked_armors size:"<<tracked_armors.size()<<std::endl;
-    // std::cout << "tracked_armors.size():" << tracked_armors.size() << std::endl;
     if(count == 0){
         match_state = MATCH_NONE;
     }else if(count == 1){
@@ -180,57 +149,77 @@ bool Tracker::updateTrackedArmor(const auto_aim_interfaces::msg::Armors::SharedP
  *          选择更新单装甲板模型的奇偶跟踪器
  */
 void Tracker::pushTrakcer(const bool& success){
-    // std::cout<<"changed_tracked_armor: "<<changed_tracked_armor<<std::endl;
-    if(changed_tracked_armor&&success){
-        std::cout<<"changed_tracked_armor"<<std::endl;
+    if(changed_tracked_armor && success){
         if(trackered_enemy_id == "outpost"){
-            std::cout<<"outpost_model->init"<<std::endl;
-            outpost_model->init(tracked_armors);
+            enemy_model->reset();
+            accelerator_model->reset();
+            if(!tracked_armors.empty()){
+                outpost_model->init(tracked_armors);
+            }else{
+                outpost_model->tracker_state = LOST;
+                outpost_model->direction_data_.clear();
+                outpost_model->outpost_direction_ = Direction::UNKNOWN;
+                outpost_model->detect_count = 0;
+                outpost_model->lost_count = 0.0;
+            }
+        }else{
+            outpost_model->tracker_state = LOST;
+            outpost_model->direction_data_.clear();
+            outpost_model->outpost_direction_ = Direction::UNKNOWN;
+            outpost_model->detect_count = 0;
+            outpost_model->lost_count = 0.0;
+            accelerator_model->reset();
+            if(!tracked_armors.empty()){
+                enemy_model->init(tracked_armors, match_state);
+            }else{
+                enemy_model->reset();
+            }
         }
-        // else{
-        //     enemy_model->init(tracked_armors, match_state);
-        //     accelerator_model->reset();
-        // }
+        changed_tracked_armor = false;
     }else{
         if(trackered_enemy_id == "outpost"){
             if(outpost_model->tracker_state == LOST){
-                if(success){
-                    // std::cout<<"tracking lost"<<std::endl;
+                if(success && !tracked_armors.empty()){
+                    enemy_model->reset();
+                    accelerator_model->reset();
                     outpost_model->init(tracked_armors);
                 }
             }else{
                 outpost_model->update(tracked_armors, match_state, dt);
                 updateTrackerState(outpost_model, outpost_model->matched);
             }
+        }else{
+            if(enemy_model->tracker_state == LOST){
+                if(success && !tracked_armors.empty()){
+                    outpost_model->tracker_state = LOST;
+                    outpost_model->direction_data_.clear();
+                    outpost_model->outpost_direction_ = Direction::UNKNOWN;
+                    outpost_model->detect_count = 0;
+                    outpost_model->lost_count = 0.0;
+                    enemy_model->init(tracked_armors, match_state);
+                    accelerator_model->reset();
+                }
+            }else{
+                const TrackerState prev_state = enemy_model->tracker_state;
+                enemy_model->update(tracked_armors, match_state, dt);
+                updateTrackerState(enemy_model, enemy_model->matched);
+
+                if(enemy_model->tracker_state == LOST){
+                    accelerator_model->reset();
+                }else{
+                    if(prev_state != DETECTING && enemy_model->tracker_state == DETECTING){
+                        accelerator_model->reset();
+                    }
+                    Eigen::VectorXd velocity_c(Z_N_ACCELERATOR);
+                    velocity_c << enemy_model->post_estimation(1), enemy_model->post_estimation(3);
+                    if(accelerator_model->isInitialized()){
+                        accelerator_model->update(velocity_c, dt);
+                    }else{
+                        accelerator_model->init(velocity_c);
+                    }
+                }
+            }
         }
-        // else{
-        //     if(enemy_model->tracker_state == LOST){
-        //         if(success){
-        //             enemy_model->init(tracked_armors, match_state);
-        //             accelerator_model->reset();
-        //         }
-        //     }else{
-        //         // std::cout<<"pushTrakcer----------tracked_armors size:"<<tracked_armors.size()<<std::endl;
-        //         // std::cout<<"update enemy_model"<<std::endl;
-        //         enemy_model->update(tracked_armors, match_state, dt);
-        //         // std::cout<<"update enemy_model state"<<std::endl;
-        //         updateTrackerState(enemy_model, enemy_model->matched);
-        // 
-        // 
-        //         Eigen::VectorXd velocity_c(Z_N_ACCELERATOR);
-        //         velocity_c << enemy_model->post_estimation(1), enemy_model->post_estimation(3);
-        // 
-        //         if(!isZeroVector(accelerator_model->kf.getState()))
-        //         {
-        //             accelerator_model->update(velocity_c, dt);
-        //         }
-        //         else
-        //         {
-        //             accelerator_model->init(velocity_c);
-        //             std::cout << "init accelerator model with velocity_c" << std::endl;
-        //         }
-        //     }
-        // }
     }
 }
 

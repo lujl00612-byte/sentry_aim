@@ -129,8 +129,8 @@ struct GimbalPose
     friend GimbalPose operator+(const GimbalPose &gm1, const GimbalPose &gm2)
     {
         return {
-            gm1.pitch + gm2.pitch,
             gm1.yaw + gm2.yaw,
+            gm1.pitch + gm2.pitch,
             gm1.roll + gm2.roll,
             0.0 //TODO:换成当前时间戳
         };
@@ -140,8 +140,8 @@ struct GimbalPose
     friend GimbalPose operator-(const GimbalPose &gm1, const GimbalPose &gm2)
     {
         return {
-            gm1.pitch - gm2.pitch,
             gm1.yaw - gm2.yaw,
+            gm1.pitch - gm2.pitch,
             gm1.roll - gm2.roll,
             0.0 //TODO:换成当前时间戳
         };
