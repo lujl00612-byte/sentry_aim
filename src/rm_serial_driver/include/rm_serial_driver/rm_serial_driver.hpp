@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -112,6 +113,8 @@ private:
   std::chrono::nanoseconds heartbeat_timeout_{0};
   int program_mode;
   int invaild_count = 0;
+  std::mutex port_mutex_;
+  std::atomic<bool> reopening_{false};
 
   static constexpr uint8_t kReceiveOkCode = 66;
   static constexpr uint8_t kReceiveTimeoutCode = 100;

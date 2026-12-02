@@ -10,6 +10,7 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 // C++ system
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -440,79 +441,102 @@ void RMSerialDriver::infantrySendData(const auto_aim_interfaces::msg::SendData::
 void RMSerialDriver::heroReceiveData()
 {
   RCLCPP_INFO(get_logger(), "heroReceiveData!");
-  std::vector<uint8_t> header(1);
-  std::vector<uint8_t> data;
-  data.reserve(sizeof(HeroReceivePacket));
-  std::cout<<"heroReceiveData!"<<std::endl;
+  constexpr size_t kPacketSize = sizeof(HeroReceivePacket);
+  constexpr uint8_t kHeaderByte = 0xBE;
+  constexpr size_t kMaxBufferSize = 512;
 
+  std::vector<uint8_t> rx_chunk(64);
+  std::vector<uint8_t> rx_buffer;
+  rx_buffer.reserve(kMaxBufferSize);
 
   while (rclcpp::ok()) {
     try {
-      serial_driver_->port()->receive(header);
-      // printSerialPortContent(data);//取消注释，以打印串口数据
-      if (header[0] == 0xBE) {
-        data.resize(sizeof(HeroReceivePacket)-1);
-        serial_driver_->port()->receive(data);
-        // printSerialPortContent(data);//取消注释，以打印串口数据
-        data.insert(data.begin(), header[0]);
-        markReceiveActive();
-        
+      if (reopening_.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
 
-        HeroReceivePacket packet = fromVector<HeroReceivePacket>(data);
+      rx_chunk.resize(64);
+      const size_t bytes_read = serial_driver_->port()->receive(rx_chunk);
+      if (bytes_read == 0) {
+        continue;
+      }
 
-        bool crc_ok =
+      rx_buffer.insert(
+        rx_buffer.end(),
+        rx_chunk.begin(),
+        rx_chunk.begin() + static_cast<std::ptrdiff_t>(bytes_read));
+
+      if (rx_buffer.size() > kMaxBufferSize) {
+        rx_buffer.erase(rx_buffer.begin(), rx_buffer.end() - static_cast<std::ptrdiff_t>(kPacketSize * 2));
+      }
+
+      // Sliding-window frame sync: handles partial USB CDC reads and 0xBE bytes inside float payloads
+      while (rx_buffer.size() >= kPacketSize) {
+        auto header_it = std::find(rx_buffer.begin(), rx_buffer.end(), kHeaderByte);
+        if (header_it == rx_buffer.end()) {
+          rx_buffer.clear();
+          break;
+        }
+        if (header_it != rx_buffer.begin()) {
+          rx_buffer.erase(rx_buffer.begin(), header_it);
+        }
+        if (rx_buffer.size() < kPacketSize) {
+          break;
+        }
+
+        std::vector<uint8_t> frame(rx_buffer.begin(), rx_buffer.begin() + static_cast<std::ptrdiff_t>(kPacketSize));
+        HeroReceivePacket packet = fromVector<HeroReceivePacket>(frame);
+
+        const bool crc_ok =
           crc16::Verify_CRC16_Check_Sum(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet));
         if (crc_ok) {
-        timestamp_offset_ = this->get_parameter("timestamp_offset").as_double();
-        rclcpp::Time now_time = rclcpp::Clock().now() + rclcpp::Duration::from_seconds(timestamp_offset_);
-        auto_aim_interfaces::msg::RecieveData pub_pack;
-        pub_pack.header.stamp = now_time;
-        pub_pack.pitch = packet.pitch;
-        pub_pack.yaw = packet.yaw;
-        pub_pack.roll = packet.roll;
-        pub_pack.shoot_speed = packet.shoot_speed;
-        pub_pack.current_color = packet.current_color;
-        pub_pack.game_state = packet.game_state;
-        pub_pack.mode = packet.mode;
-        pub_pack.on_shoot = packet.on_shoot;
+          rx_buffer.erase(rx_buffer.begin(), rx_buffer.begin() + static_cast<std::ptrdiff_t>(kPacketSize));
+          markReceiveActive();
+          invaild_count = 0;
 
-        // for (auto &[service_name, client] : set_mode_clients_) {
-        //   if (client.mode.load() != packet.mode && !client.on_waiting.load()) {
-        //     setMode(client, packet.mode);
-        //   }
-        // }
+          if (!std::isfinite(packet.pitch) || !std::isfinite(packet.yaw) ||
+              !std::isfinite(packet.roll) || !std::isfinite(packet.shoot_speed)) {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "Received non-finite Hero packet values, skipping");
+            continue;
+          }
 
-        recieve_pub_->publish(pub_pack);
-        // RCLCPP_INFO(get_logger(), "publish recieve_pack!");
+          timestamp_offset_ = this->get_parameter("timestamp_offset").as_double();
+          rclcpp::Time now_time = rclcpp::Clock().now() + rclcpp::Duration::from_seconds(timestamp_offset_);
+          auto_aim_interfaces::msg::RecieveData pub_pack;
+          pub_pack.header.stamp = now_time;
+          pub_pack.pitch = packet.pitch;
+          pub_pack.yaw = packet.yaw;
+          pub_pack.roll = packet.roll;
+          pub_pack.shoot_speed = packet.shoot_speed;
+          pub_pack.current_color = packet.current_color;
+          pub_pack.game_state = packet.game_state;
+          pub_pack.mode = packet.mode;
+          pub_pack.on_shoot = packet.on_shoot;
+          recieve_pub_->publish(pub_pack);
 
-
-        geometry_msgs::msg::TransformStamped t;
-        t.header.stamp = now_time;
-        t.header.frame_id = "odom_aim";
-        t.child_frame_id = "gimbal_link";
-        tf2::Quaternion q;
-        double roll = packet.roll*M_PI/180;
-        double pitch = packet.pitch*M_PI/180;
-        double yaw = packet.yaw*M_PI/180;
-        q.setRPY(roll, -pitch, yaw);
-        t.transform.rotation = tf2::toMsg(q);
-        tf_broadcaster_->sendTransform(t);
-
-        invaild_count = 0;
+          geometry_msgs::msg::TransformStamped t;
+          t.header.stamp = now_time;
+          t.header.frame_id = "odom_aim";
+          t.child_frame_id = "gimbal_link";
+          tf2::Quaternion q;
+          const double roll = packet.roll * M_PI / 180.0;
+          const double pitch = packet.pitch * M_PI / 180.0;
+          const double yaw = packet.yaw * M_PI / 180.0;
+          q.setRPY(roll, -pitch, yaw);
+          t.transform.rotation = tf2::toMsg(q);
+          tf_broadcaster_->sendTransform(t);
         } else {
-          RCLCPP_ERROR(get_logger(), "CRC error!");
-        }
-      } else {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 20, "Invalid header: %02X", header[0]);
-        invaild_count++;
-        if(invaild_count > 10){
-          reopenPort();
+          // False 0xBE inside payload or bit error: slide forward by 1 byte to resync cleanly
+          rx_buffer.erase(rx_buffer.begin());
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "Hero RX CRC mismatch, sliding window to resync");
         }
       }
     } catch (const std::exception & ex) {
       if (rclcpp::ok()) {
+        rx_buffer.clear();
         RCLCPP_ERROR_THROTTLE(
-          get_logger(), *get_clock(), 20, "Error while receiving data: %s", ex.what());
+          get_logger(), *get_clock(), 500, "Error while receiving data: %s", ex.what());
         reopenPort();
       }
     }
@@ -523,45 +547,49 @@ void RMSerialDriver::heroReceiveData()
 void RMSerialDriver::heroSendData(const auto_aim_interfaces::msg::SendData::SharedPtr msg)
 {
   markSendActive();
+  if (reopening_.load(std::memory_order_acquire)) {
+    return;
+  }
+
   try {
     HeroSendPacket packet;
-    if(hasRecentReceiveData()){
-    packet.pitch = msg->pitch;
-    packet.yaw = msg->yaw;
-    packet.enable_shoot = msg->enable_shoot;
-    packet.state = msg->aim_state;
-    packet.enemy_number = msg->enemy_number;
-    packet.edgemode = msg->edgemode;
-    crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet)-1);
-    std::vector<uint8_t> data = toVector(packet);
-    serial_driver_->port()->send(data);
-    }else{
-    packet.pitch = 0;
-    packet.yaw = 0;
-    packet.enable_shoot = 0;
-    packet.state = 0;
-    packet.enemy_number = 66;//枪枪爆头好运连连66666
-    packet.edgemode = 0;
-    crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet)-1);
-    std::vector<uint8_t> data = toVector(packet);
-
-    serial_driver_->port()->send(data);
-    // rclcpp::shutdown();
-    // exit(0);
-    RCLCPP_ERROR(this->get_logger(), "Long time not recieve data!");
-
+    if (hasRecentReceiveData() && msg != nullptr &&
+        std::isfinite(msg->pitch) && std::isfinite(msg->yaw)) {
+      packet.pitch = msg->pitch;
+      packet.yaw = msg->yaw;
+      packet.enable_shoot = msg->enable_shoot;
+      packet.state = msg->aim_state;
+      packet.enemy_number = msg->enemy_number;
+      packet.edgemode = msg->edgemode;
+    } else {
+      packet.pitch = 0;
+      packet.yaw = 0;
+      packet.enable_shoot = 0;
+      packet.state = 0;
+      packet.enemy_number = 66;//枪枪爆头好运连连66666
+      packet.edgemode = 0;
+      if (!hasRecentReceiveData()) {
+        RCLCPP_ERROR_THROTTLE(this->get_logger(), *get_clock(), 1000, "Long time not recieve data!");
+      }
     }
 
-    
+    crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet) - 1);
+    std::vector<uint8_t> data = toVector(packet);
+    {
+      std::lock_guard<std::mutex> lock(port_mutex_);
+      if (serial_driver_->port()->is_open()) {
+        serial_driver_->port()->send(data);
+      }
+    }
 
-
-    std_msgs::msg::Float64 latency;
-    latency.data = (this->now() - msg->header.stamp).seconds() * 1000.0;
-    RCLCPP_DEBUG_STREAM(get_logger(), "Total latency: " + std::to_string(latency.data) + "ms");
-    latency_pub_->publish(latency);
-
+    if (msg != nullptr) {
+      std_msgs::msg::Float64 latency;
+      latency.data = (this->now() - msg->header.stamp).seconds() * 1000.0;
+      RCLCPP_DEBUG_STREAM(get_logger(), "Total latency: " + std::to_string(latency.data) + "ms");
+      latency_pub_->publish(latency);
+    }
   } catch (const std::exception & ex) {
-    RCLCPP_ERROR(get_logger(), "Error while sending data: %s", ex.what());
+    RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 500, "Error while sending data: %s", ex.what());
     reopenPort();
   }
 }
@@ -651,13 +679,21 @@ void RMSerialDriver::getParams()
 
 void RMSerialDriver::reopenPort()
 {
-    while (rclcpp::ok()) {
+  bool expected = false;
+  if (!reopening_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    return;
+  }
+
+  while (rclcpp::ok()) {
     RCLCPP_WARN(get_logger(), "Attempting to reopen port");
     try {
+      std::lock_guard<std::mutex> lock(port_mutex_);
       if (serial_driver_->port()->is_open()) {
         serial_driver_->port()->close();
       }
       serial_driver_->port()->open();
+      invaild_count = 0;
+      reopening_.store(false, std::memory_order_release);
       RCLCPP_INFO(get_logger(), "Successfully reopened port");
       return;
     } catch (const std::exception & ex) {
@@ -665,6 +701,7 @@ void RMSerialDriver::reopenPort()
       rclcpp::sleep_for(std::chrono::seconds(1));
     }
   }
+  reopening_.store(false, std::memory_order_release);
 }
 // 打印串口数据
 void RMSerialDriver::printSerialPortContent(const std::vector<uint8_t> & data)
