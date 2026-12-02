@@ -94,7 +94,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-    # rm_serial_driver_node,        # 串口节点
+    rm_serial_driver_node,        # 串口节点
 
     infantry_state_publisher,       # 步兵机器人坐标系转换
     # sentry_state_publisher,       # 哨兵机器人坐标系转换

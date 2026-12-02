@@ -1,12 +1,12 @@
 /**:
   ros__parameters:
-    program_mode: 1  # 0：哨兵模式，1：步兵模式，2：英雄模式
+    program_mode: 2  # 0：哨兵模式，1：步兵模式，2：英雄模式
 
 /rm_serial_driver:
   ros__parameters:
     timestamp_offset: 0.0043
     device_name: /dev/ttyACM0
-    baud_rate: 1000000 #推熊 460800
+    baud_rate: 1000000 #推熊 460800 
     check_frequency: 0.5
 
 /armor_detector:
@@ -14,9 +14,9 @@
     use_sensor_data_qos: true
     camera_info_url: package://rm_vision_bringup/config/camera_info.yaml
     camera_name: narrow_stereo
-    exposure_time: 2000 #网络：2000 传统：1500
+    exposure_time: 1500 #网络：2000 传统：1500
     binary_thres: 80
-    gain: 12 #网络：10  传统：15
+    gain: 13 #网络：10  传统：15
     gamma: 1.0
     flip_x: false         #老腿false  相机反转参数，有些车上的相机倒置，图像需要反转
     flip_y: false         #老腿false
@@ -35,7 +35,7 @@
     slow_play_scale: 0.01         # 3倍慢速（原速度的1/3）
     time_period: 100             # 基础间隔20ms
     is_original_video_speed: true  # true: 按视频原生FPS原速播放 false: 按time_period间隔
-    use_local_video: true
+    use_local_video: false
     video_path: open_source/outpost_home.avi
     auto_record: true  # true: 自动录制 false: 手动录制
     enable_initial_img_recorder: false
@@ -52,7 +52,7 @@
       max_light_center_offset: 1.0       # 两个灯条中心最大偏移量
       max_angle: 40.0  
       ignore_classes: ["negative"]                   # 灯条中心连线与水平线的最大夹角
-    classifier_threshold: 0.7
+      classifier_threshold: 0.7
     # 神经网络参数
     use_tradition_correct: true # 是否使用传统修正网络
     net:
@@ -73,7 +73,7 @@
 /armor_tracker:
   ros__parameters:
     target_frame: odom_aim
-    max_armor_distance: 10.0
+    max_armor_distance: 8.0
     debug: true
   
     ######## 前哨站观测模型 #########

@@ -72,6 +72,7 @@ struct InfantrySendPacket
   uint8_t tail = 0xED;
 } __attribute__((packed));
 
+/// @brief 英雄收发数据结构体
 struct HeroReceivePacket
 {
   uint8_t header = 0xBE;
