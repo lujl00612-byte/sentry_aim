@@ -122,13 +122,9 @@ endif()
 ## 链接库（公共 + 后端特定）
 target_link_libraries(${PROJECT_NAME}
   ${OpenCV_LIBS}
-  g2o_core
-  g2o_stuff
-  g2o_solver_csparse
-  g2o_types_sba
-  g2o_types_slam3d
-  g2o_solver_dense
+  ${G2O_LIBRARIES}
   fmt::fmt
+  Sophus::Sophus
   # 海康相机库（公共）
   FormatConversion
   MediaProcess

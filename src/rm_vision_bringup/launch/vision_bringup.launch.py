@@ -93,6 +93,17 @@ def generate_launch_description():
         parameters=[node_params],
     )
 
+    web_visualizer_node = Node(
+        package='rm_web_visualizer',
+        executable='rm_web_visualizer_node',
+        name='rm_web_visualizer',
+        output='both',
+        respawn=True,
+        respawn_delay=1.0,
+        emulate_tty=True,
+        parameters=[node_params],
+    )
+
     return LaunchDescription([
     rm_serial_driver_node,        # 串口节点
 
@@ -102,6 +113,7 @@ def generate_launch_description():
     delay_camera_detector_node,   # 自瞄识别节点
     tracker_node,                 # 自瞄追踪节点
     rm_angle_solver_node,         # 自瞄解算节点
+    web_visualizer_node,          # Web 推流与状态监控节点 (http://<IP>:8080)
 
     # armor_simulation_node,        # 模拟detector发送数据节点
     ])

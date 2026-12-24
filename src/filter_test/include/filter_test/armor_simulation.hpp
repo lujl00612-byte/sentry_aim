@@ -33,7 +33,7 @@
 #include "rm_utils/math.hpp"
 #include "rm_utils/angle_optimizer.hpp"
 
-#include <cv_bridge/cv_bridge.h>
+#include <cv_bridge/cv_bridge.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/highgui.hpp>

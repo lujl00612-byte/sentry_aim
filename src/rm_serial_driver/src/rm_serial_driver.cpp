@@ -10,6 +10,7 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 // C++ system
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -30,6 +31,16 @@
 
 namespace rm_serial_driver
 {
+namespace
+{
+uint32_t currentUnixTimeMs()
+{
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::system_clock::now().time_since_epoch());
+  return static_cast<uint32_t>(now_ms.count());
+}
+}  // namespace
+
 RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
 : Node("rm_serial_driver", options),
   owned_ctx_{new IoContext(2)},
@@ -40,6 +51,11 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
   getParams();
 
   program_mode = this->declare_parameter("program_mode", 0);
+  default_shoot_speed_ = this->declare_parameter("default_shoot_speed", 21.2);
+  sentry_default_color_ = this->declare_parameter("sentry_default_color", 1);
+  sentry_fric_on_mode_ = this->declare_parameter<std::string>("sentry_fric_on_mode", "control");
+  sentry_always_tracking_hold_ = this->declare_parameter("sentry_always_tracking_hold", true);
+  sentry_send_rate_hz_ = std::clamp(this->declare_parameter("sentry_send_rate_hz", 100.0), 20.0, 500.0);
 
   // TF broadcaster
   timestamp_offset_ = this->declare_parameter("timestamp_offset", 0.0);
@@ -50,8 +66,6 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
   recieve_pub_ = this->create_publisher<auto_aim_interfaces::msg::RecieveData>(
         "/recieve_pack", rclcpp::SensorDataQoS()
     );
-
-
 
   try {
     serial_driver_->init_port(device_name_, *device_config_);
@@ -75,7 +89,7 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
 
   // 定时监测是否发送数据
   check_frequency = declare_parameter<double>("check_frequency", 0.5);
-  //设置超时阈值
+  // 设置超时阈值
   heartbeat_timeout_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
     std::chrono::duration<double>(1.0 / check_frequency));
   markSendActive();// 初始化发送数据的时间戳
@@ -84,23 +98,14 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
       std::chrono::milliseconds(int(1000/check_frequency)), 
       [this](){
           const auto now_ns = this->now().nanoseconds();
-          const auto send_age_ns = now_ns - last_send_time_ns_.load(std::memory_order_relaxed);// 计算发送数据的时间间隔
-          if (send_age_ns > heartbeat_timeout_.count()) {
-            // RCLCPP_ERROR(this->get_logger(), "Long time not send data!");
-            // rclcpp::shutdown();
-            // exit(0);
-          }
-          const auto receive_age_ns = now_ns - last_receive_time_ns_.load(std::memory_order_relaxed);// 计算接收数据的时间间隔
+          const auto receive_age_ns = now_ns - last_receive_time_ns_.load(std::memory_order_relaxed);
           if (receive_age_ns > heartbeat_timeout_.count()) {
               RCLCPP_ERROR(this->get_logger(), "Long time not recieve data!");
           }
       }
   );
 
-  // verifySerialPortTransmission();// 取消注释，以验证串口发送是否正常
-
   // Create Subscription
-  
   if(program_mode == INFANTRY_MODE){
     target_sub_ = this->create_subscription<auto_aim_interfaces::msg::SendData>(
     "/send_pack", rclcpp::SensorDataQoS(),
@@ -113,16 +118,38 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
     target_sub_ = this->create_subscription<auto_aim_interfaces::msg::SendData>(
     "/send_pack", rclcpp::SensorDataQoS(),
     std::bind(&RMSerialDriver::sentrySendData, this, std::placeholders::_1));
+
+    // 下行保底心跳定时器：满足协议文档 >=20Hz(推荐 50~200Hz) 与 120ms 超时约定
+    // 仅在上行 IMU 有效且距离上次发送超过 1.5 倍周期时补发保持帧（无锁敌，保持当前角）
+    const auto period_ms = std::max<int64_t>(2, static_cast<int64_t>(std::llround(1000.0 / sentry_send_rate_hz_)));
+    const int64_t stale_tx_ns = static_cast<int64_t>(period_ms * 1500000LL);
+    sentry_keepalive_timer_ = this->create_wall_timer(
+      std::chrono::milliseconds(period_ms),
+      [this, stale_tx_ns]() {
+        if (!has_received_imu_.load(std::memory_order_acquire) || !hasRecentReceiveData()) {
+          return;
+        }
+        const auto now_ns = this->now().nanoseconds();
+        const auto tx_age_ns = now_ns - last_send_time_ns_.load(std::memory_order_relaxed);
+        if (tx_age_ns >= stale_tx_ns) {
+          sendSentryPacket(false, 0.0f, 0.0f, false);
+        }
+      });
   }
 
-    RCLCPP_INFO(get_logger(), "Start send pack!");
-
-
+  RCLCPP_INFO(get_logger(), "Start send pack!");
 }
 
 RMSerialDriver::~RMSerialDriver()
-{  
-  //先关闭串口，确保线程安全
+{
+  if (sentry_keepalive_timer_) {
+    sentry_keepalive_timer_->cancel();
+  }
+  if (status_checker) {
+    status_checker->cancel();
+  }
+
+  // 先关闭串口，确保线程安全
   if (serial_driver_->port()->is_open()) {
     serial_driver_->port()->close();
   }
@@ -141,19 +168,16 @@ RMSerialDriver::~RMSerialDriver()
 
 void RMSerialDriver::markSendActive()
 {
-  // 更新发送数据的时间戳
   last_send_time_ns_.store(this->now().nanoseconds(), std::memory_order_relaxed);
 }
 
 void RMSerialDriver::markReceiveActive()
 {
-  // 更新接收数据的时间戳
   last_receive_time_ns_.store(this->now().nanoseconds(), std::memory_order_relaxed);
 }
 
 bool RMSerialDriver::hasRecentReceiveData() const
 {
-  // 检查是否最近有接收数据
   const auto now_ns = this->now().nanoseconds();
   const auto receive_age_ns = now_ns - last_receive_time_ns_.load(std::memory_order_relaxed);
   return receive_age_ns <= heartbeat_timeout_.count();
@@ -161,153 +185,260 @@ bool RMSerialDriver::hasRecentReceiveData() const
 
 uint8_t RMSerialDriver::currentReceiveStatusCode() const
 {
-  // 返回当前接收数据的状态码
   return hasRecentReceiveData() ? kReceiveOkCode : kReceiveTimeoutCode;
 }
 
-// 接受数据回调函数
+// 哨兵 0x5A 协议上行接收线程：SendDataImu_s (SOF=0x5A, LEN=28, ID=0x02, 34B, CRC8+CRC16)
 void RMSerialDriver::sentryReceiveData()
 {
-  RCLCPP_WARN(get_logger(), "sentryReceiveData!");
-  std::vector<uint8_t> header(1);
-  std::vector<uint8_t> data;
-  data.reserve(sizeof(SentryReceivePacket));
+  RCLCPP_INFO(
+    get_logger(), "sentryReceiveData (0x5A protocol, SendDataImu_s=%zuB, ReceiveDataRobotCmd_s=%zuB)!",
+    sizeof(SentryReceivePacket), sizeof(SentrySendPacket));
+  constexpr size_t kHeaderSize = sizeof(SentryFrameHeader);
+  constexpr size_t kCrc16Size = 2;
+  constexpr size_t kMaxFrameSize = 260;
+  constexpr size_t kMaxBufferSize = 512;
+
+  std::vector<uint8_t> rx_chunk(64);
+  std::vector<uint8_t> rx_buffer;
+  rx_buffer.reserve(kMaxBufferSize);
 
   while (rclcpp::ok()) {
     try {
-      serial_driver_->port()->receive(header);
-      data.resize(sizeof(SentryReceivePacket)-1);
-      serial_driver_->port()->receive(data);
-      data.insert(data.begin(), header[0]);
-      markReceiveActive();
-      
-      // printSerialPortContent(data);//取消注释，以打印串口数据
-      if (header[0] == 0xBE) {
-        // printSerialPortContent(data);//取消注释，以打印串口数据
+      if (reopening_.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
 
-        SentryReceivePacket packet = fromVector<SentryReceivePacket>(data);
-        // RCLCPP_WARN(get_logger(),"packet size %ld",sizeof(packet)); // 取消注释，以查看发送包长度
-        bool crc_ok =
-          crc16::Verify_CRC16_Check_Sum(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet));
-        if (crc_ok) {
-        timestamp_offset_ = this->get_parameter("timestamp_offset").as_double();
-        rclcpp::Time now_time = rclcpp::Clock().now() + rclcpp::Duration::from_seconds(timestamp_offset_);
-        auto_aim_interfaces::msg::RecieveData pub_pack;
-        pub_pack.header.stamp = now_time;
-        pub_pack.pitch = packet.pitch;
-        pub_pack.yaw = packet.yaw;
-        pub_pack.shoot_speed = packet.shoot_speed;
-        pub_pack.current_color = packet.current_color;
-        pub_pack.big_yaw = packet.big_yaw;
-        // pub_pack.enemies_blood_0 = packet.enemies_blood_0;
-        // pub_pack.enemies_blood_1 = packet.enemies_blood_1;
-        // pub_pack.enemies_blood_2 = packet.enemies_blood_2;
-        // pub_pack.enemies_blood_3 = packet.enemies_blood_3;
-        // pub_pack.enemies_blood_4 = packet.enemies_blood_4;
-        // pub_pack.enemies_blood_5 = packet.enemies_blood_5;
-        // pub_pack.enemies_outpost = packet.enemies_outpost;
-        // pub_pack.another_priority = packet.another_priority;
-        pub_pack.game_progress = packet.game_progress;
-        pub_pack.game_state = packet.game_progress;
-        pub_pack.game_type = packet.game_type;
-        // pub_pack.if_attack_engineer = packet.if_attack_engineer;
-        pub_pack.on_shoot = packet.on_shoot;
-        pub_pack.shoot_frequency = packet.shoot_frequency;
-        pub_pack.mode = packet.mode;
-        recieve_pub_->publish(pub_pack);
-        // RCLCPP_INFO(get_logger(), "publish recieve_pack!");
+      rx_chunk.resize(64);
+      const size_t bytes_read = serial_driver_->port()->receive(rx_chunk);
+      if (bytes_read == 0) {
+        continue;
+      }
 
+      rx_buffer.insert(
+        rx_buffer.end(),
+        rx_chunk.begin(),
+        rx_chunk.begin() + static_cast<std::ptrdiff_t>(bytes_read));
 
-        geometry_msgs::msg::TransformStamped tf_odom_aim_small_gimbal;
-        tf_odom_aim_small_gimbal.header.stamp = now_time;
-        tf_odom_aim_small_gimbal.header.frame_id = "odom_aim";
-        tf_odom_aim_small_gimbal.child_frame_id = "gimbal_link";
+      if (rx_buffer.size() > kMaxBufferSize) {
+        rx_buffer.erase(
+          rx_buffer.begin(),
+          rx_buffer.end() - static_cast<std::ptrdiff_t>(sizeof(SentryReceivePacket) * 2));
+      }
 
-        tf2::Quaternion q_1;
-        double roll = packet.roll*M_PI/180;
-        double pitch = packet.pitch*M_PI/180;
-        double yaw = packet.yaw*M_PI/180;
-        q_1.setRPY(roll, -pitch, yaw);
-        tf_odom_aim_small_gimbal.transform.rotation = tf2::toMsg(q_1);
-        tf_broadcaster_->sendTransform(tf_odom_aim_small_gimbal);
-
-        geometry_msgs::msg::TransformStamped tf_odom_aim_big_gimbal;
-        tf_odom_aim_big_gimbal.header.stamp = now_time;
-        tf_odom_aim_big_gimbal.header.frame_id = "odom_aim";
-        tf_odom_aim_big_gimbal.child_frame_id = "big_gimbal_link";
-
-        tf2::Quaternion q_2;
-        double big_roll = 0.0;
-        double big_pitch = 0.0;
-        double big_yaw = packet.big_yaw*M_PI/180;
-        q_2.setRPY(big_roll, big_pitch, big_yaw);
-        tf_odom_aim_big_gimbal.transform.rotation = tf2::toMsg(q_2);
-        tf_broadcaster_->sendTransform(tf_odom_aim_big_gimbal);
-        invaild_count = 0;
-        } else {
-          RCLCPP_ERROR(get_logger(), "CRC error!");
+      // 滑窗帧同步：SOF(0x5A) -> 帧头 CRC8 -> LEN 检查 -> 整包 CRC16
+      while (rx_buffer.size() >= kHeaderSize) {
+        auto sof_it = std::find(rx_buffer.begin(), rx_buffer.end(), kSentrySof);
+        if (sof_it == rx_buffer.end()) {
+          rx_buffer.clear();
+          break;
         }
-      } else {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 20, "Invalid header: %02X", header[0]);
-        invaild_count++;
-        if(invaild_count > 10){
-          reopenPort();
+        if (sof_it != rx_buffer.begin()) {
+          rx_buffer.erase(rx_buffer.begin(), sof_it);
+        }
+        if (rx_buffer.size() < kHeaderSize) {
+          break;
+        }
+
+        if (!crc8::Verify_CRC8_Check_Sum(rx_buffer.data(), kHeaderSize)) {
+          rx_buffer.erase(rx_buffer.begin());
+          continue;
+        }
+
+        const uint8_t payload_len = rx_buffer[1];
+        const uint8_t packet_id = rx_buffer[2];
+
+        if ((packet_id == kSentryImuId && payload_len != kSentryImuPayloadLen) ||
+            (packet_id == kSentryCmdId && payload_len != kSentryCmdPayloadLen)) {
+          rx_buffer.erase(rx_buffer.begin());
+          continue;
+        }
+
+        const size_t total_len = kHeaderSize + static_cast<size_t>(payload_len) + kCrc16Size;
+        if (total_len > kMaxFrameSize) {
+          rx_buffer.erase(rx_buffer.begin());
+          continue;
+        }
+        if (rx_buffer.size() < total_len) {
+          break;
+        }
+
+        if (!crc16::Verify_CRC16_Check_Sum(rx_buffer.data(), static_cast<uint32_t>(total_len))) {
+          rx_buffer.erase(rx_buffer.begin());
+          RCLCPP_WARN_THROTTLE(
+            get_logger(), *get_clock(), 1000, "Sentry 0x5A RX CRC16 mismatch, sliding window to resync");
+          continue;
+        }
+
+        if (packet_id == kSentryImuId && total_len == sizeof(SentryReceivePacket)) {
+          std::vector<uint8_t> frame(
+            rx_buffer.begin(), rx_buffer.begin() + static_cast<std::ptrdiff_t>(total_len));
+          const SentryReceivePacket packet = fromVector<SentryReceivePacket>(frame);
+          rx_buffer.erase(rx_buffer.begin(), rx_buffer.begin() + static_cast<std::ptrdiff_t>(total_len));
+
+          if (!std::isfinite(packet.data.yaw) || !std::isfinite(packet.data.pitch) ||
+              !std::isfinite(packet.data.roll)) {
+            RCLCPP_WARN_THROTTLE(
+              get_logger(), *get_clock(), 1000, "Received non-finite Sentry IMU values, skipping");
+            continue;
+          }
+
+          last_imu_yaw_rad_.store(packet.data.yaw, std::memory_order_release);
+          last_imu_pitch_rad_.store(packet.data.pitch, std::memory_order_release);
+          has_received_imu_.store(true, std::memory_order_release);
+          markReceiveActive();
+          invaild_count = 0;
+
+          timestamp_offset_ = this->get_parameter("timestamp_offset").as_double();
+          rclcpp::Time now_time =
+            rclcpp::Clock().now() + rclcpp::Duration::from_seconds(timestamp_offset_);
+
+          // 0x5A 上行 IMU 单位为 rad，且 pitch 遵循 ROS 右手系（抬头为负、低头为正）；
+          // auto_aim_rps26 内部 /recieve_pack 与 /send_pack 使用角度制且 pitch 抬头为正，
+          // 因此 pitch 需取反并转角度制，TF 旋转则直接使用原始 (roll, pitch, yaw) 弧度。
+          constexpr double kRad2Deg = 180.0 / M_PI;
+          auto_aim_interfaces::msg::RecieveData pub_pack;
+          pub_pack.header.stamp = now_time;
+          pub_pack.yaw = static_cast<float>(packet.data.yaw * kRad2Deg);
+          pub_pack.pitch = static_cast<float>(-packet.data.pitch * kRad2Deg);
+          pub_pack.roll = static_cast<float>(packet.data.roll * kRad2Deg);
+          pub_pack.big_yaw = 0.0f;
+          pub_pack.shoot_speed = static_cast<float>(default_shoot_speed_);
+          pub_pack.current_color = sentry_default_color_;
+          pub_pack.game_progress = 0;
+          pub_pack.game_state = 0;
+          pub_pack.game_type = 0;
+          pub_pack.on_shoot = 0;
+          pub_pack.shoot_frequency = 0.0f;
+          pub_pack.mode = 0;  // AUTO_AIM
+          recieve_pub_->publish(pub_pack);
+
+          geometry_msgs::msg::TransformStamped tf_odom_aim_small_gimbal;
+          tf_odom_aim_small_gimbal.header.stamp = now_time;
+          tf_odom_aim_small_gimbal.header.frame_id = "odom_aim";
+          tf_odom_aim_small_gimbal.child_frame_id = "gimbal_link";
+          tf2::Quaternion q_1;
+          q_1.setRPY(packet.data.roll, packet.data.pitch, packet.data.yaw);
+          tf_odom_aim_small_gimbal.transform.rotation = tf2::toMsg(q_1);
+          tf_broadcaster_->sendTransform(tf_odom_aim_small_gimbal);
+
+          geometry_msgs::msg::TransformStamped tf_odom_aim_big_gimbal;
+          tf_odom_aim_big_gimbal.header.stamp = now_time;
+          tf_odom_aim_big_gimbal.header.frame_id = "odom_aim";
+          tf_odom_aim_big_gimbal.child_frame_id = "big_gimbal_link";
+          tf2::Quaternion q_2;
+          q_2.setRPY(0.0, 0.0, 0.0);
+          tf_odom_aim_big_gimbal.transform.rotation = tf2::toMsg(q_2);
+          tf_broadcaster_->sendTransform(tf_odom_aim_big_gimbal);
+        } else {
+          // 跳过其它合法 ID 帧
+          rx_buffer.erase(rx_buffer.begin(), rx_buffer.begin() + static_cast<std::ptrdiff_t>(total_len));
         }
       }
     } catch (const std::exception & ex) {
       if (rclcpp::ok()) {
+        rx_buffer.clear();
         RCLCPP_ERROR_THROTTLE(
-          get_logger(), *get_clock(), 20, "Error while receiving data: %s", ex.what());
+          get_logger(), *get_clock(), 500, "Error while receiving Sentry data: %s", ex.what());
         reopenPort();
       }
     }
   }
 }
 
-// 发送数据回调函数
-void RMSerialDriver::sentrySendData(const auto_aim_interfaces::msg::SendData::SharedPtr msg)
+void RMSerialDriver::sendSentryPacket(
+  bool control, float target_pitch_deg, float target_yaw_deg, bool fire)
 {
-  markSendActive();
+  if (reopening_.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  // 上行从未收到或已超时期间不发下行控制帧，由下位机 120ms 超时兜底
+  if (!has_received_imu_.load(std::memory_order_acquire) || !hasRecentReceiveData()) {
+    RCLCPP_ERROR_THROTTLE(
+      this->get_logger(), *get_clock(), 1000,
+      "Sentry 0x5A uplink inactive/timed out, suppressing 0x01 TX");
+    return;
+  }
+
   try {
-    SentrySendPacket packet;
-    const auto receive_status = currentReceiveStatusCode();
-    // msg为空指针判断为测试模式
-    if(receive_status == kReceiveOkCode && msg!= nullptr){
-    packet.pitch = msg->pitch;
-    packet.yaw = msg->yaw;
-    // packet.priority = msg->priority;
-    packet.attack_choice = msg->attack_choice;
-    packet.enable_shoot = msg->enable_shoot;
-    packet.if_recieve_data = receive_status;//66-recieve 100-no
-    packet.buff_shoot_delay = msg->buff_shoot_delay;
-    crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet)-1);
-    std::vector<uint8_t> data = toVector(packet);
-    serial_driver_->port()->send(data);
-    }else if(receive_status == kReceiveTimeoutCode){
-    packet.pitch = 0;
-    packet.yaw = 0;
-    // packet.priority = 0;
-    packet.attack_choice = 0;
-    packet.enable_shoot = 0;
-    packet.if_recieve_data = receive_status;
-    packet.buff_shoot_delay = 0;
-    crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet)-1);
-    std::vector<uint8_t> data = toVector(packet);
+    constexpr double kDeg2Rad = M_PI / 180.0;
+    SentrySendPacket packet{};
+    packet.frame_header.sof = kSentrySof;
+    packet.frame_header.len = kSentryCmdPayloadLen;
+    packet.frame_header.id = kSentryCmdId;
+    crc8::Append_CRC8_Check_Sum(
+      reinterpret_cast<uint8_t *>(&packet.frame_header), sizeof(SentryFrameHeader));
 
-    serial_driver_->port()->send(data);
-    // rclcpp::shutdown();
-    // exit(0);
+    packet.time_stamp = currentUnixTimeMs();
 
+    // 底盘速度与预留字段全填 0.0f
+    packet.data.speed_vector.vx = 0.0f;
+    packet.data.speed_vector.vy = 0.0f;
+    packet.data.speed_vector.wz = 0.0f;
+    packet.data.chassis.roll = 0.0f;
+    packet.data.chassis.pitch = 0.0f;
+    packet.data.chassis.yaw = 0.0f;
+    packet.data.chassis.leg_lenth = 0.0f;
+
+    if (control) {
+      // 角度制(抬头为正) -> 0x5A 弧度制(低头为正)
+      packet.data.gimbal.pitch = static_cast<float>(-target_pitch_deg * kDeg2Rad);
+      packet.data.gimbal.yaw = static_cast<float>(target_yaw_deg * kDeg2Rad);
+      packet.data.shoot.fire = fire ? 1 : 0;
+    } else {
+      // 无锁定目标时保持最近一次上行实际角，防止下位机回零
+      packet.data.gimbal.pitch = last_imu_pitch_rad_.load(std::memory_order_acquire);
+      packet.data.gimbal.yaw = last_imu_yaw_rad_.load(std::memory_order_acquire);
+      packet.data.shoot.fire = 0;
     }
 
+    if (sentry_fric_on_mode_ == "always") {
+      packet.data.shoot.fric_on = 1;
+    } else if (sentry_fric_on_mode_ == "never") {
+      packet.data.shoot.fric_on = 0;
+    } else {
+      packet.data.shoot.fric_on = control ? 1 : 0;
+    }
 
+    packet.data.tracking.tracking = sentry_always_tracking_hold_ ? true : control;
+
+    crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet));
+    const std::vector<uint8_t> data = toVector(packet);
+    {
+      std::lock_guard<std::mutex> lock(port_mutex_);
+      if (serial_driver_->port()->is_open()) {
+        serial_driver_->port()->send(data);
+        markSendActive();
+      }
+    }
+  } catch (const std::exception & ex) {
+    RCLCPP_ERROR_THROTTLE(
+      get_logger(), *get_clock(), 500, "Error while sending Sentry data: %s", ex.what());
+    reopenPort();
+  }
+}
+
+// 哨兵下行发送回调函数：ReceiveDataRobotCmd_s (SOF=0x5A, LEN=43, ID=0x01, 49B)
+void RMSerialDriver::sentrySendData(const auto_aim_interfaces::msg::SendData::SharedPtr msg)
+{
+  constexpr int kAimStateAttack = 2;  // ProgramStatus::ATTACK
+  const bool control =
+    (msg != nullptr && msg->aim_state == kAimStateAttack &&
+     std::isfinite(msg->pitch) && std::isfinite(msg->yaw));
+
+  sendSentryPacket(
+    control,
+    msg != nullptr ? msg->pitch : 0.0f,
+    msg != nullptr ? msg->yaw : 0.0f,
+    msg != nullptr && msg->enable_shoot != 0);
+
+  if (msg != nullptr) {
     std_msgs::msg::Float64 latency;
     latency.data = (this->now() - msg->header.stamp).seconds() * 1000.0;
     RCLCPP_DEBUG_STREAM(get_logger(), "Total latency: " + std::to_string(latency.data) + "ms");
     latency_pub_->publish(latency);
-  } catch (const std::exception & ex) {
-    RCLCPP_ERROR(get_logger(), "Error while sending data: %s", ex.what());
-    reopenPort();
   }
 }
 
@@ -321,14 +452,11 @@ void RMSerialDriver::infantryReceiveData()
   while (rclcpp::ok()) {
     try {
       serial_driver_->port()->receive(header);
-      // printSerialPortContent(data);//取消注释，以打印串口数据
       if (header[0] == 0xBE) {
         data.resize(sizeof(InfantryReceivePacket)-1);
         serial_driver_->port()->receive(data);
-        // printSerialPortContent(data);//取消注释，以打印串口数据
         data.insert(data.begin(), header[0]);
         markReceiveActive();
-        
 
         InfantryReceivePacket packet = fromVector<InfantryReceivePacket>(data);
 
@@ -348,17 +476,7 @@ void RMSerialDriver::infantryReceiveData()
         pub_pack.mode = packet.mode;
         pub_pack.on_shoot = packet.on_shoot;
         pub_pack.shoot_frequency = packet.shoot_frequency;
-        // RCLCPP_INFO(this->get_logger(),"%f, %f, %f, %f, %d, %d, %d, %d",packet.pitch,packet.yaw,packet.roll,packet.shoot_speed,packet.current_color,
-          //  packet.game_state, packet.mode, packet.is_shoot);
-        // for (auto &[service_name, client] : set_mode_clients_) {
-        //   if (client.mode.load() != packet.mode && !client.on_waiting.load()) {
-        //     setMode(client, packet.mode);
-        //   }
-        // }
-
         recieve_pub_->publish(pub_pack);
-        // RCLCPP_INFO(get_logger(), "publish recieve_pack!");
-
 
         geometry_msgs::msg::TransformStamped t;
         t.header.stamp = now_time;
@@ -391,9 +509,7 @@ void RMSerialDriver::infantryReceiveData()
       }
     }
   }
-
 }
-
 
 void RMSerialDriver::infantrySendData(const auto_aim_interfaces::msg::SendData::SharedPtr msg)
 {
@@ -404,7 +520,6 @@ void RMSerialDriver::infantrySendData(const auto_aim_interfaces::msg::SendData::
     packet.pitch = msg->pitch;
     packet.yaw = msg->yaw;
     packet.enable_shoot = msg->enable_shoot;
-    // packet.enable_shoot = 0;
     packet.state = msg->aim_state;
     packet.buff_shoot_delay = msg->buff_shoot_delay;
     crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet)-1);
@@ -420,12 +535,8 @@ void RMSerialDriver::infantrySendData(const auto_aim_interfaces::msg::SendData::
     std::vector<uint8_t> data = toVector(packet);
 
     serial_driver_->port()->send(data);
-    // rclcpp::shutdown();
-    // exit(0);
     RCLCPP_ERROR(this->get_logger(), "Long time not recieve data!");
-
     }
-
 
     std_msgs::msg::Float64 latency;
     latency.data = (this->now() - msg->header.stamp).seconds() * 1000.0;
@@ -471,7 +582,6 @@ void RMSerialDriver::heroReceiveData()
         rx_buffer.erase(rx_buffer.begin(), rx_buffer.end() - static_cast<std::ptrdiff_t>(kPacketSize * 2));
       }
 
-      // Sliding-window frame sync: handles partial USB CDC reads and 0xBE bytes inside float payloads
       while (rx_buffer.size() >= kPacketSize) {
         auto header_it = std::find(rx_buffer.begin(), rx_buffer.end(), kHeaderByte);
         if (header_it == rx_buffer.end()) {
@@ -527,7 +637,6 @@ void RMSerialDriver::heroReceiveData()
           t.transform.rotation = tf2::toMsg(q);
           tf_broadcaster_->sendTransform(t);
         } else {
-          // False 0xBE inside payload or bit error: slide forward by 1 byte to resync cleanly
           rx_buffer.erase(rx_buffer.begin());
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "Hero RX CRC mismatch, sliding window to resync");
         }
@@ -543,7 +652,6 @@ void RMSerialDriver::heroReceiveData()
   }
 }
 
-// 发送数据回调函数
 void RMSerialDriver::heroSendData(const auto_aim_interfaces::msg::SendData::SharedPtr msg)
 {
   markSendActive();
@@ -566,7 +674,7 @@ void RMSerialDriver::heroSendData(const auto_aim_interfaces::msg::SendData::Shar
       packet.yaw = 0;
       packet.enable_shoot = 0;
       packet.state = 0;
-      packet.enemy_number = 66;//枪枪爆头好运连连66666
+      packet.enemy_number = 66;
       packet.edgemode = 0;
       if (!hasRecentReceiveData()) {
         RCLCPP_ERROR_THROTTLE(this->get_logger(), *get_clock(), 1000, "Long time not recieve data!");
@@ -594,8 +702,6 @@ void RMSerialDriver::heroSendData(const auto_aim_interfaces::msg::SendData::Shar
   }
 }
 
-
-
 void RMSerialDriver::getParams()
 {
   using FlowControl = drivers::serial_driver::FlowControl;
@@ -615,7 +721,7 @@ void RMSerialDriver::getParams()
   }
 
   try {
-    baud_rate = declare_parameter<int>("baud_rate", 0);
+    baud_rate = declare_parameter<int>("baud_rate", 115200);
   } catch (rclcpp::ParameterTypeException & ex) {
     RCLCPP_ERROR(get_logger(), "The baud_rate provided was invalid");
     throw ex;
@@ -703,17 +809,15 @@ void RMSerialDriver::reopenPort()
   }
   reopening_.store(false, std::memory_order_release);
 }
-// 打印串口数据
+
 void RMSerialDriver::printSerialPortContent(const std::vector<uint8_t> & data)
 {
   for(long unsigned int i=0;i<data.size();i++){
     std::cout<< std::hex<<std::setw(2)<<std::setfill('0') <<(unsigned int) (unsigned char)(data[i]) <<"  ";
-    // std::cout<< std::hex<<std::setw(2)<<std::setfill('0') << static_cast<int>(data[i]) <<"  ";
-    // printf("hex: %#x\n",data[i]); //输出带有前缀 0x 的十六进制数
   }
   std::cout<<std::endl;
 }
-// 验证串口发送
+
 void RMSerialDriver::verifySerialPortTransmission(){
   RCLCPP_WARN(get_logger(), "Verify serial port transmission");
   auto msg = std::make_shared<auto_aim_interfaces::msg::SendData>();
@@ -729,14 +833,10 @@ void RMSerialDriver::verifySerialPortTransmission(){
     RCLCPP_ERROR(get_logger(), "Failed to create send thread: %s", ex.what());
     throw ex;
   }
-
 }
 
 }  // namespace rm_serial_driver
 
 #include "rclcpp_components/register_node_macro.hpp"
 
-// Register the component with class_loader.
-// This acts as a sort of entry point, allowing the component to be discoverable when its library
-// is being loaded into a running process.
 RCLCPP_COMPONENTS_REGISTER_NODE(rm_serial_driver::RMSerialDriver)

@@ -6,6 +6,15 @@
 
 #include <cstdint>
 
+namespace crc8
+{
+uint8_t Get_CRC8_Check_Sum(const uint8_t * pchMessage, uint32_t dwLength, uint8_t ucCRC8);
+
+uint32_t Verify_CRC8_Check_Sum(const uint8_t * pchMessage, uint32_t dwLength);
+
+void Append_CRC8_Check_Sum(uint8_t * pchMessage, uint32_t dwLength);
+}  // namespace crc8
+
 namespace crc16
 {
 /**

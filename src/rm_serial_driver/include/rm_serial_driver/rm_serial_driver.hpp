@@ -51,6 +51,8 @@ private:
 
   void sentrySendData(const auto_aim_interfaces::msg::SendData::SharedPtr msg);
 
+  void sendSentryPacket(bool control, float target_pitch_deg, float target_yaw_deg, bool fire);
+
   void infantryReceiveData();
 
   void infantrySendData(const auto_aim_interfaces::msg::SendData::SharedPtr msg);
@@ -110,11 +112,22 @@ private:
   std::atomic<std::int64_t> last_receive_time_ns_{0};
   double check_frequency;
   rclcpp::TimerBase::SharedPtr status_checker;
+  rclcpp::TimerBase::SharedPtr sentry_keepalive_timer_;
   std::chrono::nanoseconds heartbeat_timeout_{0};
   int program_mode;
   int invaild_count = 0;
   std::mutex port_mutex_;
   std::atomic<bool> reopening_{false};
+
+  // Sentry 0x5A protocol state & parameters
+  std::atomic<bool> has_received_imu_{false};
+  std::atomic<float> last_imu_yaw_rad_{0.0f};
+  std::atomic<float> last_imu_pitch_rad_{0.0f};
+  double default_shoot_speed_{21.2};
+  int sentry_default_color_{1};
+  std::string sentry_fric_on_mode_{"control"};
+  bool sentry_always_tracking_hold_{true};
+  double sentry_send_rate_hz_{100.0};
 
   static constexpr uint8_t kReceiveOkCode = 66;
   static constexpr uint8_t kReceiveTimeoutCode = 100;

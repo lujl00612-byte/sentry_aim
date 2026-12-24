@@ -17,7 +17,7 @@
 
 // ROS2
 #include <ament_index_cpp/get_package_share_directory.hpp>
-#include <cv_bridge/cv_bridge.h>
+#include <cv_bridge/cv_bridge.hpp>
 #include <image_transport/subscriber_filter.hpp>
 #include <rclcpp/duration.hpp>
 #include <rclcpp/qos.hpp>
@@ -53,9 +53,11 @@ ArmorDetectorNode::ArmorDetectorNode(const rclcpp::NodeOptions &options)
 
     //选择初始化传统识别还是网络识别
     use_net_ = this->declare_parameter("use_net", true);
-     // 默认识别颜色: 0=蓝方, 1=红方
-    int default_detect_color = this->declare_parameter("default_detect_color", 1);
-    ArmorColor init_color = (default_detect_color == 0) ? ArmorColor::BLUE : ArmorColor::RED;
+    // 是否采用串口发来的击打颜色: 未接裁判系统调试期默认 false, 接裁判系统后改 true 恢复串口控色
+    use_serial_color_ = this->declare_parameter("use_serial_color", false);
+    // 默认识别颜色: 0=蓝方, 1=红方
+    default_detect_color_ = this->declare_parameter("default_detect_color", 1);
+    ArmorColor init_color = (default_detect_color_ == 0) ? ArmorColor::BLUE : ArmorColor::RED;
     if (use_net_) {
         neural_net_detector_ = initNeuralNetDetector();
         neural_net_detector_->init();
@@ -67,6 +69,11 @@ ArmorDetectorNode::ArmorDetectorNode(const rclcpp::NodeOptions &options)
         traditional_detector_->classifier->shoot_mode = 0;
         armor_color_ = (traditional_detector_->detect_color == ArmorColor::RED) ? "red" : "blue";
     }
+    RCLCPP_INFO(
+        this->get_logger(),
+        "击打颜色来源: %s, 当前识别颜色: %s",
+        use_serial_color_ ? "串口(/recieve_pack)" : "参数(default_detect_color)",
+        armor_color_.c_str());
     // std::cout<<"11111111111111111111"<<std::endl;
 
 
@@ -80,37 +87,32 @@ ArmorDetectorNode::ArmorDetectorNode(const rclcpp::NodeOptions &options)
                     this->mode = RuneMode::BUFF;
                 }                
                 game_state = msg->game_state;
-                if (use_net_) {
-                    if (msg->current_color == 0) {
-                        neural_net_detector_->detect_color = ArmorColor::BLUE;
+                if (use_serial_color_) {
+                    const ArmorColor serial_color =
+                        (msg->current_color == 0) ? ArmorColor::BLUE : ArmorColor::RED;
+                    if (use_net_) {
+                        neural_net_detector_->detect_color = serial_color;
                     } else {
-                        neural_net_detector_->detect_color = ArmorColor::RED;
+                        traditional_detector_->detect_color = serial_color;
                     }
-                    armor_color_ = (neural_net_detector_->detect_color == ArmorColor::RED) ? "red" : "blue";
-                } else {
-                    if (msg->current_color == 0) {
-                        traditional_detector_->detect_color = ArmorColor::BLUE;
-                    } else {
-                        traditional_detector_->detect_color = ArmorColor::RED;
-                    }
-                    armor_color_ = (traditional_detector_->detect_color == ArmorColor::RED) ? "red" : "blue";
-                    if (program_mode == MODE::SENTRY_MODE) {
-                        // std::cout<<"!!! Setting classifier !!!"<<std::endl;
-                        // traditional_detector_->classifier->outpost_blood = msg->enemies_outpost;
-                        // traditional_detector_->classifier->enemies_blood_0 = msg->enemies_blood_0;
-                        // traditional_detector_->classifier->enemies_blood_1 = msg->enemies_blood_1;
-                        // traditional_detector_->classifier->enemies_blood_2 = msg->enemies_blood_2;
-                        // traditional_detector_->classifier->enemies_blood_3 = msg->enemies_blood_3;
-                        // traditional_detector_->classifier->enemies_blood_4 = msg->enemies_blood_4;
-                        // traditional_detector_->classifier->enemies_blood_5 = msg->enemies_blood_5;
-                        // traditional_detector_->classifier->+neer = msg->no_engineer;
+                    armor_color_ = (serial_color == ArmorColor::RED) ? "red" : "blue";
+                }
+                if (!use_net_ && program_mode == MODE::SENTRY_MODE) {
+                    // std::cout<<"!!! Setting classifier !!!"<<std::endl;
+                    // traditional_detector_->classifier->outpost_blood = msg->enemies_outpost;
+                    // traditional_detector_->classifier->enemies_blood_0 = msg->enemies_blood_0;
+                    // traditional_detector_->classifier->enemies_blood_1 = msg->enemies_blood_1;
+                    // traditional_detector_->classifier->enemies_blood_2 = msg->enemies_blood_2;
+                    // traditional_detector_->classifier->enemies_blood_3 = msg->enemies_blood_3;
+                    // traditional_detector_->classifier->enemies_blood_4 = msg->enemies_blood_4;
+                    // traditional_detector_->classifier->enemies_blood_5 = msg->enemies_blood_5;
+                    // traditional_detector_->classifier->+neer = msg->no_engineer;
 
-                        traditional_detector_->classifier->game_type = msg->game_type;
-                        traditional_detector_->classifier->game_progress = msg->game_progress;
+                    traditional_detector_->classifier->game_type = msg->game_type;
+                    traditional_detector_->classifier->game_progress = msg->game_progress;
 
-                        traditional_detector_->classifier->program_mode = program_mode;
-                        // traditional_detector_->classifier->enemy_status = msg->enemy_status;
-                    }
+                    traditional_detector_->classifier->program_mode = program_mode;
+                    // traditional_detector_->classifier->enemy_status = msg->enemy_status;
                 }
                 // std::cout<<"game_state: "<<game_state<<std::endl;
                 if (record_mode_ == AUTO_RECORD && game_state == 4) {
@@ -606,8 +608,11 @@ void ArmorDetectorNode::imageCallback() {
         std::stringstream latency_ss;
         latency_ss << "Latency: " << std::fixed << std::setprecision(2) << latency << "ms";
         auto latency_s = latency_ss.str();
+        int baseline = 0;
+        cv::Size text_size = cv::getTextSize(latency_s, cv::FONT_HERSHEY_SIMPLEX, 1.0, 2, &baseline);
+        cv::Point text_org(std::max(10, result_image.cols - text_size.width - 10), text_size.height + 10);
         cv::putText(
-                result_image, latency_s, cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
+                result_image, latency_s, text_org, cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
 
         // 绘制相机中心
         cv::circle(result_image, cam_center_, 15, cv::Scalar(0, 255, 0), 2);
@@ -822,6 +827,35 @@ rcl_interfaces::msg::SetParametersResult
         // 基础参数
         if (param.get_name() == "resize_img") {
             resize_img_ = param.as_bool();
+        } else if (param.get_name() == "use_serial_color") {
+            use_serial_color_ = param.as_bool();
+            if (!use_serial_color_) {
+                const ArmorColor param_color =
+                    (default_detect_color_ == 0) ? ArmorColor::BLUE : ArmorColor::RED;
+                if (use_net_ && neural_net_detector_) {
+                    neural_net_detector_->detect_color = param_color;
+                } else if (!use_net_ && traditional_detector_) {
+                    traditional_detector_->detect_color = param_color;
+                }
+                armor_color_ = (param_color == ArmorColor::RED) ? "red" : "blue";
+            }
+            RCLCPP_INFO(
+                this->get_logger(), "use_serial_color 切换为: %s (当前识别颜色: %s)",
+                use_serial_color_ ? "true" : "false", armor_color_.c_str());
+        } else if (param.get_name() == "default_detect_color") {
+            default_detect_color_ = param.as_int();
+            if (!use_serial_color_) {
+                const ArmorColor param_color =
+                    (default_detect_color_ == 0) ? ArmorColor::BLUE : ArmorColor::RED;
+                if (use_net_ && neural_net_detector_) {
+                    neural_net_detector_->detect_color = param_color;
+                } else if (!use_net_ && traditional_detector_) {
+                    traditional_detector_->detect_color = param_color;
+                }
+                armor_color_ = (param_color == ArmorColor::RED) ? "red" : "blue";
+                RCLCPP_INFO(
+                    this->get_logger(), "default_detect_color 更新为: %s", armor_color_.c_str());
+            }
         }
         
         // 网络识别相关参数

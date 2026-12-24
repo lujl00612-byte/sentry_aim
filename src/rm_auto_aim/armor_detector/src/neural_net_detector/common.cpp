@@ -20,5 +20,8 @@ void draw(std::vector<cv::Mat> frames, std::vector<detection> result, std::strin
         }
         cv::polylines(frames[0], pts, true, cv::Scalar(0, 255, 0), 1, cv::LINE_AA, 0);
     }
-    cv::putText(frames[0], fps, {10, 25}, cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0});
+    int baseline = 0;
+    cv::Size fps_size = cv::getTextSize(fps, cv::FONT_HERSHEY_SIMPLEX, 1, 1, &baseline);
+    cv::Point fps_org(std::max(10, frames[0].cols - fps_size.width - 10), fps_size.height + 10);
+    cv::putText(frames[0], fps, fps_org, cv::FONT_HERSHEY_SIMPLEX, 1, {0, 255, 0});
 }

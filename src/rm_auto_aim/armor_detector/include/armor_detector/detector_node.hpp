@@ -217,6 +217,8 @@ private:
 
 
     bool use_net_;
+    bool use_serial_color_;
+    int default_detect_color_;
     bool use_tradition_correct_;
     bool resize_img_;
 

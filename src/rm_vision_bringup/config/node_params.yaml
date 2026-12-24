@@ -1,13 +1,18 @@
 /**:
   ros__parameters:
-    program_mode: 2  # 0：哨兵模式，1：步兵模式，2：英雄模式
+    program_mode: 0  # 0：哨兵模式，1：步兵模式，2：英雄模式
 
 /rm_serial_driver:
   ros__parameters:
     timestamp_offset: 0.0043
     device_name: /dev/ttyACM0
-    baud_rate: 1000000 #推熊 460800 
-    check_frequency: 0.5
+    baud_rate: 115200
+    check_frequency: 2.0  # 0.5s 上行超时判定（无上行 IMU 期间抑制下行发送，由下位机 120ms 超时兜底）
+    default_shoot_speed: 21.2  # 0x5A 协议不上报弹速，提供给 tracker / angle_solver 的默认弹速(m/s)
+    sentry_default_color: 1    # 0=蓝方, 1=红方 (与 armor_detector.default_detect_color 保持一致)
+    sentry_fric_on_mode: "control"  # "control"=锁敌时开摩擦轮, "always"=常开, "never"=关闭
+    sentry_always_tracking_hold: true  # true=无目标时保持上行实际角并置 tracking=1（防下位机回零）
+    sentry_send_rate_hz: 100.0  # 下行保底发送频率(Hz)，满足下位机 120ms 超时与 >=20Hz(推荐50~200Hz)约定
 
 /armor_detector:
   ros__parameters:
@@ -28,7 +33,8 @@
     u_axis_offset: 0.0
     v_axis_offset: 0.0
 
-    default_detect_color: 1  # 默认识别颜色: 0=蓝方, 1=红方
+    use_serial_color: false  # 0x5A 哨兵协议不含颜色字段，固定 false 由 default_detect_color 决定
+    default_detect_color: 1  # 默认识别颜色: 0=蓝方, 1=红方 (use_serial_color=false 时由此参数决定)
 
     #video
     slow_play: false              # 启用慢速播放
@@ -173,21 +179,21 @@
     y_offset: 0.
     z_offset: 0.
     #yaw,pitch角度偏移量,单位度
-    yaw_offset: -0.3
-    pitch_offset: -0.5 
+    yaw_offset: 0.5
+    pitch_offset: -1.4 
     #常量，和弹丸有关
     #未收到有效实测弹速时的兜底默认弹速(m/s)
-    default_small_shoot_speed: 23.0
+    default_small_shoot_speed: 21.2
     default_big_shoot_speed: 15.5
     #自瞄发送指令到电控收到的延时
-    send_to_fire: 0.085 #0.055
+    send_to_fire: 0.0330 #0.055
     # 是否跟随装甲板中心
     track_center : true
     #切换锁中心小陀螺角速度阈值，弧度制
     switch_track_center_palstance_threshold: 15.0
     hero_switch_track_center_threshold: 3.0
     #更新装甲板切换的角度阈值，角度制
-    switch_threshold: 7.5
+    switch_threshold: 10.0
     #装甲板锁定阈值，弧度制
     lock_vyaw_threshold: 2.
     #锁板保留阈值，弧度制；越大越不容易在两块板之间来回切换
@@ -204,17 +210,17 @@
     #小陀螺模型失活角速度阈值,弧度制
     inactive_enemy_thres: 0.5
     #云台击发最大跟踪容忍误差系数（英雄建议 1.0~1.5 保证高命中率，步兵/哨兵可放宽至 3.0~4.0）
-    max_tracking_error: 1.5
+    max_tracking_error: 3.0
     #云台击发装甲板丢失最大容忍时间，秒制
     lost_time_thres: 0.2
     #自动击发时目标装甲板绝对偏角最大值，角度制
-    aim_angle_tolerance: 20.
+    aim_angle_tolerance: 30.
     #前哨模式自动击发时目标装甲板绝对偏角最大值，角度制（英雄建议 20~30 度）
     outpost_aim_angle_tolerance: 30.
     #锁中心的装甲板旋转角度阈值，角度制
     aim_center_angle_tolerance: 6.
     #射击弹频率阈值，高于该阈值使用云台回转火控
-    shoot_frequency_thres: 20.0
+    shoot_frequency_thres: 10.0
     #锁中心只打下板角速度阈值(rad/s)
     shoot_locked_armor_threshold: 2.
     #锁中心只打下板距离阈值(m)
@@ -262,3 +268,12 @@
       z2: 0.05
       r1: 0.28  
       r2: 0.38
+
+
+/rm_web_visualizer:
+  ros__parameters:
+    host: "0.0.0.0"
+    port: 8080
+    default_image_topic: "/detector/result_img/compressed"
+    max_fps: 30.0
+    status_rate: 15.0

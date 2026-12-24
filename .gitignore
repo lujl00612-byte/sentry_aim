@@ -19,3 +19,6 @@ src/rm_rune/rune_detector/model/0712small.trt
 src/rm_auto_aim/armor_detector/model/aims0717.trt
 src/rm_auto_aim/armor_detector/model/516.trt
 
+
+__pycache__/
+*.pyc

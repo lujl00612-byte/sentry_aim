@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RM Auto-Aim Web Monitor</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --panel-alt: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --red: #f85149;
+      --yellow: #d29922;
+      --blue: #58a6ff;
+      --cyan: #39c5cf;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: 0.3px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+      transition: background 0.2s;
+    }
+    .dot.online {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    select, button {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    select:hover, button:hover {
+      border-color: var(--blue);
+    }
+    button.active {
+      background: #1f3a5f;
+      border-color: var(--blue);
+    }
+    .pill {
+      font-size: 12px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 12px;
+      padding: 12px;
+      max-width: 1920px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    @media (max-width: 1024px) {
+      main { grid-template-columns: 1fr; }
+    }
+    .video-card {
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 360px;
+    }
+    #stream-img {
+      width: 100%;
+      height: 100%;
+      max-height: calc(100vh - 96px);
+      object-fit: contain;
+      display: block;
+    }
+    .video-overlay {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      display: flex;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      background: rgba(13, 17, 23, 0.78);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(4px);
+    }
+    .badge.fire { background: rgba(248, 81, 73, 0.88); border-color: #ff7b72; color: #fff; }
+    .badge.lock { background: rgba(63, 185, 80, 0.85); border-color: #56d364; color: #fff; }
+    .badge.idle { color: var(--muted); }
+    .no-signal {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: var(--muted);
+      background: rgba(13, 17, 23, 0.85);
+      font-size: 14px;
+    }
+    .no-signal.hidden { display: none; }
+
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .status-tag {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .status-tag.on { background: rgba(63, 185, 80, 0.18); color: var(--green); }
+    .status-tag.off { background: rgba(248, 81, 73, 0.16); color: var(--red); }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .kv {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 9px;
+    }
+    .kv .label {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+    .kv .val {
+      font-size: 15px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .val.green { color: var(--green); }
+    .val.red { color: var(--red); }
+    .val.yellow { color: var(--yellow); }
+    .val.blue { color: var(--blue); }
+    .val.cyan { color: var(--cyan); }
+
+    canvas {
+      width: 100%;
+      height: 130px;
+      display: block;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .legend {
+      display: flex;
+      gap: 12px;
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .legend span::before {
+      content: "";
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+    .legend .l-target::before { background: var(--blue); }
+    .legend .l-gimbal::before { background: var(--green); }
+    .legend .l-err::before { background: var(--yellow); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span id="conn-dot" class="dot"></span>
+      <span>RM Auto-Aim Web Monitor</span>
+      <span id="mode-pill" class="pill">MODE: --</span>
+    </div>
+    <div class="controls">
+      <select id="topic-select" title="选择视频流话题"></select>
+      <span id="fps-pill" class="pill">FPS: --</span>
+      <span id="size-pill" class="pill">FRAME: -- KB</span>
+      <button id="btn-pause">暂停</button>
+      <button id="btn-snap">截屏</button>
+      <button id="btn-full">全屏</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="video-card" id="video-card">
+      <img id="stream-img" alt="Auto-Aim Stream" />
+      <div class="video-overlay">
+        <span id="badge-aim" class="badge idle">AIM: OFFLINE</span>
+        <span id="badge-fire" class="badge idle">FIRE: OFF</span>
+        <span id="badge-target" class="badge idle">ID: --</span>
+      </div>
+      <div id="no-signal" class="no-signal">
+        <div>等待图像流...</div>
+        <div id="no-signal-hint" style="font-size:12px;">请确认 armor_detector 已启动且 debug: true</div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <!-- Fire Control & Serial -->
+      <div class="card">
+        <div class="card-header">
+          <span>火控 & 串口状态</span>
+          <span id="tag-serial" class="status-tag off">OFFLINE</span>
+        </div>
+        <div class="kv-grid">
+          <div class="kv"><div class="label">发送 Yaw (°)</div><div class="val blue" id="v-send-yaw">--</div></div>
+          <div class="kv"><div class="label">发送 Pitch (°)</div><div class="val blue" id="v-send-pitch">--</div></div>
+          <div class="kv"><div class="label">当前 Yaw (°)</div><div class="val green" id="v-recv-yaw">--</div></div>
+          <div class="kv"><div class="label">当前 Pitch (°)</div><div class="val green" id="v-recv-pitch">--</div></div>
+          <div class="kv"><div class="label">Yaw 误差 (°)</div><div class="val yellow" id="v-err-yaw">--</div></div>
+          <div class="kv"><div class="label">弹速 (m/s)</div><div class="val cyan" id="v-speed">--</div></div>
+          <div class="kv"><div class="label">敌方颜色</div><div class="val" id="v-color">--</div></div>
+          <div class="kv"><div class="label">链路延迟 (ms)</div><div class="val" id="v-latency">--</div></div>
+        </div>
+      </div>
+
+      <!-- Tracker Telemetry -->
+      <div class="card">
+        <div class="card-header">
+          <span>目标跟踪 (Tracker)</span>
+          <span id="tag-tracker" class="status-tag off">OFFLINE</span>
+        </div>
+        <div class="kv-grid">
+          <div class="kv"><div class="label">目标 ID / 类型</div><div class="val" id="v-id">--</div></div>
+          <div class="kv"><div class="label">距离 (m)</div><div class="val cyan" id="v-dist">--</div></div>
+          <div class="kv"><div class="label">坐标 X / Y (m)</div><div class="val" id="v-xy">--</div></div>
+          <div class="kv"><div class="label">高度 Z (m)</div><div class="val" id="v-z">--</div></div>
+          <div class="kv"><div class="label">转速 v_yaw (rad/s)</div><div class="val yellow" id="v-vyaw">--</div></div>
+          <div class="kv"><div class="label">预测时间 (s)</div><div class="val" id="v-ptime">--</div></div>
+        </div>
+      </div>
+
+      <!-- Real-time Yaw Plot -->
+      <div class="card">
+        <div class="card-header">
+          <span>Yaw 实时曲线</span>
+          <span class="pill" id="v-plot-range">±10°</span>
+        </div>
+        <canvas id="yaw-chart" width="330" height="130"></canvas>
+        <div class="legend">
+          <span class="l-target">Send Yaw</span>
+          <span class="l-gimbal">Recv Yaw</span>
+          <span class="l-err">Yaw Error</span>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const topicSelect = document.getElementById('topic-select');
+    const streamImg = document.getElementById('stream-img');
+    const noSignal = document.getElementById('no-signal');
+    const connDot = document.getElementById('conn-dot');
+    const btnPause = document.getElementById('btn-pause');
+    const btnSnap = document.getElementById('btn-snap');
+    const btnFull = document.getElementById('btn-full');
+
+    let currentTopic = '';
+    let knownTopics = [];
+    let isPaused = false;
+
+    const MODE_NAMES = { 0: '哨兵', 1: '步兵', 2: '英雄' };
+    const AIM_STATES = { 0: 'OFF', 1: 'ONLINE', 2: 'LOCKED' };
+
+    // Chart ring buffer
+    const MAX_POINTS = 150;
+    const histSendYaw = [];
+    const histRecvYaw = [];
+    const histErrYaw = [];
+
+    function setStream(topic) {
+      if (!topic) return;
+      currentTopic = topic;
+      if (!isPaused) {
+        streamImg.src = `/stream?topic=${encodeURIComponent(topic)}&t=${Date.now()}`;
+      }
+    }
+
+    streamImg.onload = () => {
+      noSignal.classList.add('hidden');
+    };
+    streamImg.onerror = () => {
+      if (!isPaused) {
+        noSignal.classList.remove('hidden');
+        setTimeout(() => {
+          if (!isPaused && currentTopic) setStream(currentTopic);
+        }, 1500);
+      }
+    };
+
+    topicSelect.addEventListener('change', () => {
+      setStream(topicSelect.value);
+    });
+
+    btnPause.addEventListener('click', () => {
+      isPaused = !isPaused;
+      btnPause.textContent = isPaused ? '继续' : '暂停';
+      btnPause.classList.toggle('active', isPaused);
+      if (isPaused) {
+        streamImg.src = '';
+      } else {
+        setStream(currentTopic);
+      }
+    });
+
+    btnSnap.addEventListener('click', () => {
+      if (!currentTopic) return;
+      const a = document.createElement('a');
+      a.href = `/snapshot?topic=${encodeURIComponent(currentTopic)}&t=${Date.now()}`;
+      a.download = `autoaim_${Date.now()}.jpg`;
+      a.click();
+    });
+
+    btnFull.addEventListener('click', () => {
+      const card = document.getElementById('video-card');
+      if (!document.fullscreenElement) {
+        card.requestFullscreen?.();
+      } else {
+        document.exitFullscreen?.();
+      }
+    });
+
+    function syncTopicOptions(topics, defaultTopic) {
+      if (!Array.isArray(topics) || topics.length === 0) return;
+      const changed = topics.length !== knownTopics.length ||
+        topics.some((t, i) => t !== knownTopics[i]);
+      if (!changed) return;
+
+      knownTopics = topics.slice();
+      topicSelect.innerHTML = '';
+      for (const t of knownTopics) {
+        const opt = document.createElement('option');
+        opt.value = t;
+        opt.textContent = t;
+        topicSelect.appendChild(opt);
+      }
+      if (!currentTopic) {
+        currentTopic = knownTopics.includes(defaultTopic) ? defaultTopic : knownTopics[0];
+        topicSelect.value = currentTopic;
+        setStream(currentTopic);
+      } else {
+        topicSelect.value = currentTopic;
+      }
+    }
+
+    function fmt(v, digits = 2) {
+      return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '--';
+    }
+
+    function pushHist(arr, val) {
+      arr.push(typeof val === 'number' && Number.isFinite(val) ? val : null);
+      if (arr.length > MAX_POINTS) arr.shift();
+    }
+
+    function drawChart() {
+      const canvas = document.getElementById('yaw-chart');
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      // Compute dynamic y-range around recent values
+      const vals = [...histSendYaw, ...histRecvYaw, ...histErrYaw].filter(v => v !== null);
+      let minV = -10, maxV = 10;
+      if (vals.length > 0) {
+        minV = Math.min(...vals);
+        maxV = Math.max(...vals);
+        const pad = Math.max(2.0, (maxV - minV) * 0.15);
+        minV -= pad;
+        maxV += pad;
+      }
+      document.getElementById('v-plot-range').textContent = `${minV.toFixed(1)}~${maxV.toFixed(1)}°`;
+
+      // Zero line
+      ctx.strokeStyle = '#30363d';
+      ctx.lineWidth = 1;
+      if (minV < 0 && maxV > 0) {
+        const y0 = h - ((0 - minV) / (maxV - minV)) * h;
+        ctx.beginPath();
+        ctx.moveTo(0, y0);
+        ctx.lineTo(w, y0);
+        ctx.stroke();
+      }
+
+      const drawSeries = (arr, color) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < arr.length; i++) {
+          const v = arr[i];
+          if (v === null) { started = false; continue; }
+          const x = (i / (MAX_POINTS - 1)) * w;
+          const y = h - ((v - minV) / (maxV - minV)) * h;
+          if (!started) { ctx.moveTo(x, y); started = true; }
+          else { ctx.lineTo(x, y); }
+        }
+        ctx.stroke();
+      };
+
+      drawSeries(histSendYaw, '#58a6ff');
+      drawSeries(histRecvYaw, '#3fb950');
+      drawSeries(histErrYaw, '#d29922');
+    }
+
+    function updateUI(data) {
+      syncTopicOptions(data.topics, data.default_topic);
+
+      const modeName = MODE_NAMES[data.program_mode] ?? `Mode ${data.program_mode}`;
+      document.getElementById('mode-pill').textContent = `模式: ${modeName}`;
+
+      // Stream stats
+      const st = data.streams?.[currentTopic];
+      if (st) {
+        document.getElementById('fps-pill').textContent = `FPS: ${fmt(st.fps, 1)}`;
+        document.getElementById('size-pill').textContent = `FRAME: ${fmt(st.frame_kb, 1)} KB`;
+        if (st.online && !isPaused) {
+          noSignal.classList.add('hidden');
+        }
+      } else {
+        document.getElementById('fps-pill').textContent = 'FPS: --';
+        document.getElementById('size-pill').textContent = 'FRAME: -- KB';
+      }
+
+      // Send / Recv / Solver / Latency
+      const send = data.send || {};
+      const recv = data.recieve || {};
+      const solver = data.solver || {};
+      const latency = data.latency || {};
+      const tracker = data.tracker || {};
+
+      const tagSerial = document.getElementById('tag-serial');
+      const serialOn = Boolean(send.online || recv.online);
+      tagSerial.textContent = serialOn ? 'ONLINE' : 'OFFLINE';
+      tagSerial.className = `status-tag ${serialOn ? 'on' : 'off'}`;
+
+      document.getElementById('v-send-yaw').textContent = send.online ? fmt(send.yaw, 2) : '--';
+      document.getElementById('v-send-pitch').textContent = send.online ? fmt(send.pitch, 2) : '--';
+      document.getElementById('v-recv-yaw').textContent = recv.online ? fmt(recv.yaw, 2) : '--';
+      document.getElementById('v-recv-pitch').textContent = recv.online ? fmt(recv.pitch, 2) : '--';
+      document.getElementById('v-err-yaw').textContent = solver.online ? fmt(solver.gimbal_yaw_error, 2) : '--';
+      document.getElementById('v-speed').textContent = recv.online ? fmt(recv.shoot_speed, 1) : '--';
+      document.getElementById('v-latency').textContent = latency.online ? fmt(latency.ms, 1) : '--';
+
+      const colorEl = document.getElementById('v-color');
+      if (recv.online) {
+        colorEl.textContent = recv.current_color === 0 ? 'RED' : 'BLUE';
+        colorEl.className = `val ${recv.current_color === 0 ? 'red' : 'blue'}`;
+      } else {
+        colorEl.textContent = '--';
+        colorEl.className = 'val';
+      }
+
+      // Overlay badges
+      const badgeAim = document.getElementById('badge-aim');
+      const aimText = send.online ? (AIM_STATES[send.aim_state] ?? `S${send.aim_state}`) : 'OFFLINE';
+      badgeAim.textContent = `AIM: ${aimText}`;
+      badgeAim.className = `badge ${send.online && send.aim_state === 2 ? 'lock' : 'idle'}`;
+
+      const badgeFire = document.getElementById('badge-fire');
+      const firing = Boolean(send.online && send.enable_shoot > 0);
+      badgeFire.textContent = firing ? 'FIRE: ON' : 'FIRE: OFF';
+      badgeFire.className = `badge ${firing ? 'fire' : 'idle'}`;
+
+      const badgeTarget = document.getElementById('badge-target');
+      const targetId = tracker.online && tracker.tracking ? (tracker.id || '--') : '--';
+      badgeTarget.textContent = `ID: ${targetId}`;
+      badgeTarget.className = `badge ${tracker.online && tracker.tracking ? 'lock' : 'idle'}`;
+
+      // Tracker card
+      const tagTracker = document.getElementById('tag-tracker');
+      tagTracker.textContent = tracker.online ? (tracker.tracking ? 'TRACKING' : 'LOST') : 'OFFLINE';
+      tagTracker.className = `status-tag ${tracker.online && tracker.tracking ? 'on' : 'off'}`;
+
+      document.getElementById('v-id').textContent = tracker.online
+        ? `${tracker.id || '-'} (${tracker.type || '-'})` : '--';
+      document.getElementById('v-dist').textContent = tracker.online ? fmt(tracker.xy_norm, 2) : '--';
+      document.getElementById('v-xy').textContent = tracker.online
+        ? `${fmt(tracker.x, 2)} / ${fmt(tracker.y, 2)}` : '--';
+      document.getElementById('v-z').textContent = tracker.online ? fmt(tracker.z, 2) : '--';
+      document.getElementById('v-vyaw').textContent = tracker.online ? fmt(tracker.v_yaw, 2) : '--';
+      document.getElementById('v-ptime').textContent = solver.online ? fmt(solver.predict_time, 3) : '--';
+
+      // Update chart
+      pushHist(histSendYaw, send.online ? send.yaw : null);
+      pushHist(histRecvYaw, recv.online ? recv.yaw : null);
+      pushHist(histErrYaw, solver.online ? solver.gimbal_yaw_error : null);
+      drawChart();
+    }
+
+    function connectSSE() {
+      const es = new EventSource('/events');
+      es.onopen = () => {
+        connDot.classList.add('online');
+      };
+      es.onmessage = (evt) => {
+        try {
+          updateUI(JSON.parse(evt.data));
+        } catch (e) {}
+      };
+      es.onerror = () => {
+        connDot.classList.remove('online');
+      };
+    }
+
+    connectSSE();
+  </script>
+</body>
+</html>
