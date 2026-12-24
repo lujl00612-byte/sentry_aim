@@ -86,15 +86,15 @@
     ######## 整车观测模型 (打车 EKF) #########
     EnemyModel:
       # 自适应平移过程噪声 [q_xy_min, q_xy_max]：静止时偏小更稳，机动时偏大更快响应
-      q_xy_max: 10.0
-      q_xy_min: 1.0
+      q_xy_max: 3.0
+      q_xy_min: 0.15
       q_z: 0.05
-      q_orient_yaw: 20.0
-      q_radius: 0.01
+      q_orient_yaw: 8.0
+      q_radius: 0.002
       q_dz: 0.01
 
       # 观测噪声方差
-      r_yaw: 0.005
+      r_yaw: 0.0015
       r_picth: 0.005
       r_distance: 0.01
       r_orient_yaw: 0.05
@@ -107,7 +107,7 @@
       position_diff_thres: 0.8      # 单帧位置匹配门限(m)
       default_radius: 0.26          # 初始车辆半径先验(m)
       min_radius: 0.15
-      max_radius: 0.45
+      max_radius: 0.34
       max_dz: 0.25                  # 奇偶装甲板最大高度差限幅(m)
 
     ######## 整车加速度模型 #########
@@ -186,7 +186,7 @@
     default_small_shoot_speed: 21.2
     default_big_shoot_speed: 15.5
     #自瞄发送指令到电控收到的延时
-    send_to_fire: 0.0330 #0.055
+    send_to_fire: 0.025 #0.0330
     # 是否跟随装甲板中心
     track_center : true
     #切换锁中心小陀螺角速度阈值，弧度制

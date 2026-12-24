@@ -57,7 +57,8 @@ void AngleSolver::enemyModelSolver(const auto_aim_interfaces::msg::TrackerTarget
             : 0.0;
         const TargetArmors lookahead_armors =
             this->predictArmors(enemy_msg, this->hit_time + switch_lookahead);
-        const double hysteresis_rad = D2R(switch_thres_deg);
+        // Decouple small anti-chatter hysteresis from switch_threshold so early switching is not cancelled
+        const double hysteresis_rad = D2R(std::min(2.0, switch_thres_deg * 0.25));
 
         int chosen_idx = 0;
         double best_cost = std::numeric_limits<double>::max();
@@ -398,14 +399,11 @@ TargetArmor AngleSolver::getClosestArmor(const auto_aim_interfaces::msg::EnemyIn
     const double switch_advanced_time = (std::abs(palstance) > 1e-3 && switch_threshold > 0.0)
         ? std::min(0.2, D2R(switch_threshold) / std::abs(palstance))
         : 0.0;
-    Eigen::Vector2d predict_center = predictCenter(msg, predict_time + switch_advanced_time);
-
     TargetArmors target_armors = predictArmors(msg, predict_time + switch_advanced_time);
     int index = 0;
-    for (int i = 0; i < this->armors_num; i++)
+    for (int i = 1; i < this->armors_num; i++)
     {
-        if (std::abs(normalize_angle( target_armors[i].orientation_yaw - atan2(predict_center.y(), predict_center.x()))) + D2R(switch_threshold) <
-            std::abs(normalize_angle( target_armors[index].orientation_yaw - atan2(predict_center.y(), predict_center.x()))))
+        if (target_armors[i].abs_yaw_on_shoot_coord < target_armors[index].abs_yaw_on_shoot_coord)
         {
             index = i;
         }

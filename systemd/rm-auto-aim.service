@@ -1,0 +1,26 @@
+[Unit]
+Description=RM2026 Sentry Auto-Aim (auto_aim_rps26)
+After=network-online.target systemd-udev-settle.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zm
+Group=zm
+SupplementaryGroups=dialout plugdev video render
+WorkingDirectory=/home/zm/auto_aim_rps26
+Environment=HOME=/home/zm
+Environment=PYTHONUNBUFFERED=1
+Environment=RCUTILS_COLORIZED_OUTPUT=0
+ExecStart=/home/zm/auto_aim_rps26/run_sentry.sh
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rm-auto-aim
+
+[Install]
+WantedBy=multi-user.target

@@ -122,7 +122,8 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
     // 下行保底心跳定时器：满足协议文档 >=20Hz(推荐 50~200Hz) 与 120ms 超时约定
     // 仅在上行 IMU 有效且距离上次发送超过 1.5 倍周期时补发保持帧（无锁敌，保持当前角）
     const auto period_ms = std::max<int64_t>(2, static_cast<int64_t>(std::llround(1000.0 / sentry_send_rate_hz_)));
-    const int64_t stale_tx_ns = static_cast<int64_t>(period_ms * 1500000LL);
+    // Keepalive only fires when vision TX stalls >55ms (well below MCU 120ms timeout, avoids interrupting 30ms frames)
+    const int64_t stale_tx_ns = std::max<int64_t>(static_cast<int64_t>(period_ms * 1500000LL), 55000000LL);
     sentry_keepalive_timer_ = this->create_wall_timer(
       std::chrono::milliseconds(period_ms),
       [this, stale_tx_ns]() {

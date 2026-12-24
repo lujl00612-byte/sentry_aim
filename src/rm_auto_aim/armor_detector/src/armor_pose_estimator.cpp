@@ -316,7 +316,7 @@ bool ArmorPoseEstimator::extractArmorPoses( const Armor &armor,
         Eigen::Vector3d tvec = cvToEigen(tvecs[0]);
         double armor_roll =rotationMatrixToRPY(R_gimbal_camera_ * rvec)[0] * 180 / M_PI;
 
-        if (use_ba_ && armor_roll < 15) {
+        if (use_ba_ && std::abs(armor_roll) < 15) {
             // Use BA alogorithm to optimize the pose from PnP
             // solveBa() will modify the rotation_matrix
             // rvec = ba_solver_->solveBa(armor, tvec, rvec, R_imu_camera);
@@ -393,8 +393,8 @@ void ArmorPoseEstimator::sortPnPResult(const Armor &armor,
     // std::cout << "rpy2 = "<<rpy2[0]<<std::endl;
     // 两个解的重投影误差差距较大或者roll角度较大时，不做选择
     // 为什么两个解重投影误差大的时候不作选择？
-    if ((error2 / error1 > PROJECT_ERR_THRES) || (rpy1[0] > 10.0 * M_PI / 180.0) ||
-      (rpy2[0] > 10.0 * M_PI / 180.0)) {
+    if ((error2 / error1 > PROJECT_ERR_THRES) || (std::abs(rpy1[0]) > 10.0 * M_PI / 180.0) ||
+      (std::abs(rpy2[0]) > 10.0 * M_PI / 180.0)) {
         return;
     } 
 
