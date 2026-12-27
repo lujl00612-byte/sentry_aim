@@ -19,6 +19,7 @@
 #include <future>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -123,11 +124,14 @@ private:
   std::atomic<bool> has_received_imu_{false};
   std::atomic<float> last_imu_yaw_rad_{0.0f};
   std::atomic<float> last_imu_pitch_rad_{0.0f};
-  double default_shoot_speed_{21.2};
+  double default_shoot_speed_{21.0};
   int sentry_default_color_{1};
   std::string sentry_fric_on_mode_{"control"};
   bool sentry_always_tracking_hold_{true};
   double sentry_send_rate_hz_{100.0};
+  std::int64_t sentry_fric_spinup_delay_ns_{450000000LL};
+  bool fric_was_on_{false};
+  std::int64_t fric_on_start_time_ns_{0};
 
   static constexpr uint8_t kReceiveOkCode = 66;
   static constexpr uint8_t kReceiveTimeoutCode = 100;

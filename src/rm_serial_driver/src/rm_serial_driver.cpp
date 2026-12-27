@@ -51,9 +51,13 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
   getParams();
 
   program_mode = this->declare_parameter("program_mode", 0);
-  default_shoot_speed_ = this->declare_parameter("default_shoot_speed", 21.2);
+  default_shoot_speed_ = this->declare_parameter("default_shoot_speed", 21.0);
   sentry_default_color_ = this->declare_parameter("sentry_default_color", 1);
   sentry_fric_on_mode_ = this->declare_parameter<std::string>("sentry_fric_on_mode", "control");
+  const double fric_spinup_delay_s =
+    std::clamp(this->declare_parameter("sentry_fric_spinup_delay", 0.45), 0.0, 3.0);
+  sentry_fric_spinup_delay_ns_ =
+    static_cast<std::int64_t>(std::llround(fric_spinup_delay_s * 1e9));
   sentry_always_tracking_hold_ = this->declare_parameter("sentry_always_tracking_hold", true);
   sentry_send_rate_hz_ = std::clamp(this->declare_parameter("sentry_send_rate_hz", 100.0), 20.0, 500.0);
 
@@ -405,10 +409,24 @@ void RMSerialDriver::sendSentryPacket(
 
     packet.data.tracking.tracking = sentry_always_tracking_hold_ ? true : control;
 
-    crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet));
-    const std::vector<uint8_t> data = toVector(packet);
     {
       std::lock_guard<std::mutex> lock(port_mutex_);
+      const std::int64_t now_ns = this->now().nanoseconds();
+      if (packet.data.shoot.fric_on == 0) {
+        fric_was_on_ = false;
+        packet.data.shoot.fire = 0;
+      } else {
+        if (!fric_was_on_) {
+          fric_was_on_ = true;
+          fric_on_start_time_ns_ = now_ns;
+        }
+        if ((now_ns - fric_on_start_time_ns_) < sentry_fric_spinup_delay_ns_) {
+          packet.data.shoot.fire = 0;
+        }
+      }
+
+      crc16::Append_CRC16_Check_Sum(reinterpret_cast<uint8_t *>(&packet), sizeof(packet));
+      const std::vector<uint8_t> data = toVector(packet);
       if (serial_driver_->port()->is_open()) {
         serial_driver_->port()->send(data);
         markSendActive();

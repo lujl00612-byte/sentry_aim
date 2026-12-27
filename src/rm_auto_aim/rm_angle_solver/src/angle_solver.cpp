@@ -97,10 +97,11 @@ void AngleSolver::enemyModelSolver(const auto_aim_interfaces::msg::TrackerTarget
             (this->last_target_armor_index_ >= 0 &&
              this->last_target_armor_index_ < this->armors_num &&
              chosen_idx != this->last_target_armor_index_);
-        const bool use_rotate_holdoff =
+        const bool enable_rotate_holdoff =
+            this->use_rotate_holdoff ||
             (this->shoot_frequency > this->shoot_frequency_thres) ||
             (this->program_mode_ == MODE::HERO_MODE);
-        if (switched_plate && use_rotate_holdoff && this->this_image_timestamp > 0.0) {
+        if (switched_plate && enable_rotate_holdoff && this->this_image_timestamp > 0.0) {
             const TargetArmor &prev_armor = hit_armors[this->last_target_armor_index_];
             const double prev_yaw = solve_yaw_angle(
                 Eigen::Vector3d(prev_armor.x, prev_armor.y, prev_armor.z));
@@ -112,7 +113,7 @@ void AngleSolver::enemyModelSolver(const auto_aim_interfaces::msg::TrackerTarget
                 this->gimbal_rotate_end_timestamp,
                 this->this_image_timestamp + settle_time);
         }
-        this->is_gimbal_rotate = use_rotate_holdoff &&
+        this->is_gimbal_rotate = enable_rotate_holdoff &&
                                  (this->this_image_timestamp < this->gimbal_rotate_end_timestamp);
 
         const double effective_angle_tol = (abs_v_yaw < this->force_aim_palstance_threshold)

@@ -8,9 +8,10 @@
     device_name: /dev/ttyACM0
     baud_rate: 115200
     check_frequency: 2.0  # 0.5s 上行超时判定（无上行 IMU 期间抑制下行发送，由下位机 120ms 超时兜底）
-    default_shoot_speed: 21.2  # 0x5A 协议不上报弹速，提供给 tracker / angle_solver 的默认弹速(m/s)
+    default_shoot_speed: 21.0  # 0x5A 协议不上报弹速，提供给 tracker / angle_solver 的默认弹速(m/s)
     sentry_default_color: 1    # 0=蓝方, 1=红方 (与 armor_detector.default_detect_color 保持一致)
     sentry_fric_on_mode: "control"  # "control"=锁敌时开摩擦轮, "always"=常开, "never"=关闭
+    sentry_fric_spinup_delay: 0.45  # 摩擦轮由 0->1 上电后的起速禁火时长(s)，防止前 1~2 发低速掉弹
     sentry_always_tracking_hold: true  # true=无目标时保持上行实际角并置 tracking=1（防下位机回零）
     sentry_send_rate_hz: 100.0  # 下行保底发送频率(Hz)，满足下位机 120ms 超时与 >=20Hz(推荐50~200Hz)约定
 
@@ -179,14 +180,14 @@
     y_offset: 0.
     z_offset: 0.
     #yaw,pitch角度偏移量,单位度
-    yaw_offset: 0.5
-    pitch_offset: -1.4 
+    yaw_offset: 0.1
+    pitch_offset: -0.4
     #常量，和弹丸有关
     #未收到有效实测弹速时的兜底默认弹速(m/s)
-    default_small_shoot_speed: 21.2
+    default_small_shoot_speed: 21.0
     default_big_shoot_speed: 15.5
     #自瞄发送指令到电控收到的延时
-    send_to_fire: 0.025 #0.0330
+    send_to_fire: 0.045 #0.025
     # 是否跟随装甲板中心
     track_center : true
     #切换锁中心小陀螺角速度阈值，弧度制
@@ -210,7 +211,7 @@
     #小陀螺模型失活角速度阈值,弧度制
     inactive_enemy_thres: 0.5
     #云台击发最大跟踪容忍误差系数（英雄建议 1.0~1.5 保证高命中率，步兵/哨兵可放宽至 3.0~4.0）
-    max_tracking_error: 3.0
+    max_tracking_error: 1.4
     #云台击发装甲板丢失最大容忍时间，秒制
     lost_time_thres: 0.2
     #自动击发时目标装甲板绝对偏角最大值，角度制
@@ -221,6 +222,8 @@
     aim_center_angle_tolerance: 6.
     #射击弹频率阈值，高于该阈值使用云台回转火控
     shoot_frequency_thres: 10.0
+    #是否强制启用切板回转禁火保护（适配 0x5A 等不上报弹频的协议）
+    use_rotate_holdoff: true
     #锁中心只打下板角速度阈值(rad/s)
     shoot_locked_armor_threshold: 2.
     #锁中心只打下板距离阈值(m)

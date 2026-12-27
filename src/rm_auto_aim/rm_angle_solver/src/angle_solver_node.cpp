@@ -379,6 +379,7 @@ void RMAngleSolver::setparams(){
     angle_solver_->A = declare_parameter<double>("A", 0.0);
     angle_solver_->B = declare_parameter<double>("B", 0.0);
     angle_solver_->shoot_frequency_thres = declare_parameter<double>("shoot_frequency_thres", 15.0);
+    angle_solver_->use_rotate_holdoff = declare_parameter<bool>("use_rotate_holdoff", true);
     angle_solver_->big_bullet_type = declare_parameter<int>("big_bullet_type", 0);
     if (program_mode_ == MODE::HERO_MODE) {
         angle_solver_->bullet_type = angle_solver_->big_bullet_type ? "shine_big" : "big";

@@ -129,6 +129,7 @@ public:
 
     double shoot_frequency{0.0}; //电控发的弹频
     double shoot_frequency_thres{15.0};//弹频阈值
+    bool use_rotate_holdoff{true};//是否强制启用切板回转禁火保护（适配不上报弹频的协议）
 
     bool use_accelerator{false};//是否使用拟合的加速度
     double accelerator{0.0};
