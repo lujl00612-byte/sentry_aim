@@ -28,7 +28,6 @@ public:
 
 
     void enemyModelSolver(const auto_aim_interfaces::msg::TrackerTarget &msg);
-    void outpostModelSolver(const auto_aim_interfaces::msg::TrackerTarget &msg);
     void resetState();
 
     // int choose_lock_armor(const auto_aim_interfaces::msg::TrackerTarget &msg) const;
@@ -102,7 +101,6 @@ public:
     GimbalPose target_gimbal_pose;//目标云台位姿
     GimbalPose this_image_gimbal_pose;//当前图像对应云台位姿
     bool enable_shoot{false};
-    bool output_attack_only_{true};//英雄只打前哨最下板
 
     bool track_center{true};//是否开启锁中心模式
     bool is_shoot_locked{false};//是否只击锁定的装甲板
@@ -111,7 +109,6 @@ public:
     double switch_threshold{10.0};//提前切换到下一个装甲板阈值
     double force_aim_palstance_threshold{0.8}; //强制允许发射的目标旋转速度最大值，弧度制
     double aim_angle_tolerance{35.0}; //自动击发时目标装甲板绝对偏角最大值，角度制
-    double outpost_aim_angle_tolerance{40.0}; //前哨模式自动击发时目标装甲板绝对偏角最大值，角度制
     double aim_center_angle_tolerance{6.0};//锁中心允许击发装甲板最大朝向角
     double shoot_locked_armor_threshold{10.0};//锁中心只打锁定装甲板角速度阈值(rad/s)
     double shoot_locked_armor_distance_threshold{5.0};//锁中心只打锁定装甲板距离阈值(m)

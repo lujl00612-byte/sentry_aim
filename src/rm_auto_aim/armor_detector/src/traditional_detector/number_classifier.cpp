@@ -278,15 +278,6 @@ namespace rps::auto_aim {
                                    t == ArmorType::SMALL ? "SMALL" : "BOTH";
                         };
 
-                        // 0. 仅保留前哨站目标过滤
-                        if (only_outpost && armor.number != "outpost") {
-                            // std::cout << "[EraseArmor] rm " << armor.number
-                            //           << " | conf=" << armor.confidence
-                            //           << " | type=" << type_str(armor.type)
-                            //           << " | 原因=仅保留前哨站" << std::endl;
-                            return true;
-                        }
-
                         // 1. 哨兵模式-比赛中无敌状态过滤
                         if (program_mode == MODE::SENTRY_MODE) {
                             if (game_progress == 4) { // 比赛中
@@ -307,14 +298,7 @@ namespace rps::auto_aim {
                                         return true;
                                     }
                                 }
-                                // outpost & base 不需要 bit7
-                                if (((enemy_status >> 5) & 0x01) && armor.number == "outpost") {
-                                    std::cout << "[EraseArmor] rm " << armor.number
-                                            //   << " | conf=" << armor.confidence
-                                            //   << " | type=" << type_str(armor.type)
-                                              << " | 原因=前哨站无敌(enemy_status)" << std::endl;
-                                    return true;
-                                }
+                                // base 不需要 bit7
                                 if (((enemy_status >> 6) & 0x01) && armor.number == "base") {
                                     std::cout << "[EraseArmor] rm " << armor.number
                                             //   << " | conf=" << armor.confidence
@@ -359,7 +343,7 @@ namespace rps::auto_aim {
                         bool mismatch_armor_type = false;
                         std::string mismatch_reason;
                         if (armor.type == ArmorType::LARGE) {
-                            if (armor.number == "outpost" || armor.number == "2" || armor.number == "3" ||
+                            if (armor.number == "2" || armor.number == "3" ||
                                 armor.number == "4" || armor.number == "guard" || armor.number == "base") {
                                 mismatch_armor_type = true;
                                 mismatch_reason = "大型装甲板匹配了小型装甲板编号(" + armor.number + ")";
@@ -391,7 +375,7 @@ namespace rps::auto_aim {
         bool mismatch_armor_type = false;
         if (armor.type == ArmorType::LARGE) {
             mismatch_armor_type =
-                    armor.number == "outpost" || armor.number == "2" || armor.number == "3" || armor.number == "4" ||
+                    armor.number == "2" || armor.number == "3" || armor.number == "4" ||
                     armor.number == "guard" || armor.number == "base";
         } else if (armor.type == ArmorType::SMALL) {
             mismatch_armor_type = armor.number == "1" ;

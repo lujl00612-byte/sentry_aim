@@ -104,9 +104,8 @@ Eigen::Matrix3d BaSolver::solveBa(const Armor &armor, const Eigen::Vector3d &t_c
         initial_armor_yaw = R_imu_armor(1, 1) > 0 ? 0 : CV_PI;
     }
 
-    // Get the pitch angle of the armor
-    double armor_pitch =
-        armor.number == "outpost" ? -FIFTTEN_DEGREE_RAD : FIFTTEN_DEGREE_RAD;
+    // Get the pitch angle of the armor (vehicle armor is tilted +15 deg)
+    double armor_pitch = FIFTTEN_DEGREE_RAD;
     Sophus::SO3d R_pitch = Sophus::SO3d::exp(Eigen::Vector3d(0, armor_pitch, 0));
 
     // Get the 3D points of the armor
@@ -181,6 +180,8 @@ Eigen::Matrix3d BaSolver::eulerToMatrix(const Vec3Like &euler, EulerOrder order)
         return (p * r * y).matrix();
         case EulerOrder::ZYX:
         return (r * p * y).matrix();
+        default:
+        return (y * p * r).matrix();
     }
 }
 
@@ -235,7 +236,7 @@ bool BaSolver::solveBa(const Armor &armor,
                         ? Eigen::Vector2d(SMALL_ARMOR_WIDTH, SMALL_ARMOR_HEIGHT)
                         : Eigen::Vector2d(LARGE_ARMOR_WIDTH, LARGE_ARMOR_HEIGHT);
     auto object_points = Armor::buildObjectPoints<Eigen::Vector3d>(armor_size(0), armor_size(1));
-    double pitch = armor.number == "outpost" ? -FIFTTEN_DEGREE_RAD : FIFTTEN_DEGREE_RAD;
+    double pitch = FIFTTEN_DEGREE_RAD;
 
     // --- Stage 1: Coarse search over 360° with 1° steps ---
     double best_yaw = 0.0;
@@ -406,7 +407,6 @@ void ArmorPoseEstimator::sortPnPResult(const Armor &armor,
     double angle = (l_angle + r_angle) / 2;
     angle += 90.0;
 
-    if (armor.number == "outpost") angle = -angle;
     // 根据倾斜角度选择解
     // 如果装甲板左倾（angle > 0），选择Yaw为负的解
     // 如果装甲板右倾（angle < 0），选择Yaw为正的解

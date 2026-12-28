@@ -251,17 +251,8 @@ bool RMAngleSolver::solve(const auto_aim_interfaces::msg::TrackerTarget& msg){
         dt_ = 0.0;
     }
     angle_solver_->img_to_send = dt_;
-    if (angle_solver_->armors_num == OUTPOST_3) {  // 前哨站
-        angle_solver_->center_tracked = false;
-        angle_solver_->outpostModelSolver(msg);
-        target_pose = Eigen::Vector3d(
-            angle_solver_->hit_armor.x,
-            angle_solver_->hit_armor.y,
-            angle_solver_->hit_armor.z);
-    } else {
-        angle_solver_->enemyModelSolver(msg);
-        target_pose = angle_solver_->aim_point;
-    }
+    angle_solver_->enemyModelSolver(msg);
+    target_pose = angle_solver_->aim_point;
 
     if (!std::isfinite(angle_solver_->target_gimbal_pose.yaw) ||
         !std::isfinite(angle_solver_->target_gimbal_pose.pitch) ||
@@ -372,7 +363,6 @@ void RMAngleSolver::setparams(){
     angle_solver_->max_tracking_error = declare_parameter<double>("max_tracking_error", 0.7);
     angle_solver_->lost_time_thres = declare_parameter<double>("lost_time_thres", 0.2);
     angle_solver_->aim_angle_tolerance = declare_parameter<double>("aim_angle_tolerance", 35.0);
-    angle_solver_->outpost_aim_angle_tolerance = declare_parameter<double>("outpost_aim_angle_tolerance", 40.0);
     angle_solver_->aim_center_angle_tolerance = declare_parameter<double>("aim_center_angle_tolerance", 6.0);
     angle_solver_->shoot_locked_armor_threshold = declare_parameter<double>("shoot_locked_armor_threshold", 10.0);
     angle_solver_->shoot_locked_armor_distance_threshold = declare_parameter<double>("shoot_locked_armor_distance_threshold", 5.0);
@@ -394,7 +384,6 @@ void RMAngleSolver::setparams(){
     angle_solver_->lock_id_ = -1;
     angle_solver_->lock_threshold = declare_parameter<double>("lock_threshold", 0.785);//pi/4
     angle_solver_->lock_vyaw_threshold = declare_parameter<double>("lock_vyaw_threshold", 1.0);
-    angle_solver_->output_attack_only_ = declare_parameter<bool>("output_attack_only", true);
 
     angle_solver_->program_mode_ = program_mode_;
 

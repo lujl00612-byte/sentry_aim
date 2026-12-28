@@ -13,7 +13,6 @@
 #include "rm_utils/angle_optimizer.hpp"
 #include "auto_aim_interfaces/msg/armors.hpp"
 #include "armor_detector/armor.hpp"
-#include "armor_tracker/motion/outpost_model.hpp"
 #include "armor_tracker/motion/enemy_model.hpp"
 #include "armor_tracker/motion/accelerator_model.hpp"
 #include "armor_detector/armor_pose_estimator.hpp"
@@ -37,7 +36,6 @@ public:
     void pushTrakcer(const bool& success);
     
     std::unique_ptr<EnemyModel> enemy_model;
-    std::unique_ptr<OutpostModel> outpost_model;
     std::unique_ptr<AcceleratorModel> accelerator_model;
     std::unique_ptr<PnPSolver> pnp_solver_;
         

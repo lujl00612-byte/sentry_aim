@@ -19,7 +19,6 @@ ArmorTrackerNode::ArmorTrackerNode(const rclcpp::NodeOptions &options)
 
     // Tracker
     tracker_ = std::make_unique<Tracker>();
-    tracker_->outpost_model->tracking_thres = this->declare_parameter("OutpostModel.tracking_thres", 1);
 
     // Enemy model
     tracker_->enemy_model->q_xy_max = declare_parameter("EnemyModel.q_xy_max", 10.0);
@@ -48,28 +47,6 @@ ArmorTrackerNode::ArmorTrackerNode(const rclcpp::NodeOptions &options)
     tracker_->accelerator_model->r_v = declare_parameter("AcceleratorModel.r_v", 0.05);
 
     change_target_time_thres = declare_parameter("EnemyModel.change_target_time_thres", 0.3);
-
-    // Outpost model
-    tracker_->outpost_model->q_theta = declare_parameter("OutpostModel.q_theta", 10.0);
-    tracker_->outpost_model->q_omega = declare_parameter("OutpostModel.q_omega", 10.0);
-    tracker_->outpost_model->q_xy = declare_parameter("OutpostModel.q_xy", 10.0);
-    tracker_->outpost_model->q_z = declare_parameter("OutpostModel.q_z", 10.0);
-    tracker_->outpost_model->q_radius = declare_parameter("OutpostModel.q_radius", 10.0);
-    tracker_->outpost_model->q_orient_yaw = declare_parameter("OutpostModel.q_orient_yaw", 10.0);
-    tracker_->outpost_model->q_dz = declare_parameter("OutpostModel.q_dz", 10.0);
-
-    tracker_->outpost_model->r_yaw = declare_parameter("OutpostModel.r_yaw", 0.001);
-    tracker_->outpost_model->r_picth = declare_parameter("OutpostModel.r_picth", 0.001);
-    tracker_->outpost_model->r_distance = declare_parameter("OutpostModel.r_distance", 0.001);
-    tracker_->outpost_model->r_orient_yaw = declare_parameter("OutpostModel.r_orient_yaw", 0.001);
-
-    lost_time_thres_outpost = declare_parameter("OutpostModel.lost_time_thres", 0.3);
-    tracker_->outpost_model->min_dz_thres = declare_parameter("OutpostModel.min_dz_thres", 0.05);
-    tracker_->outpost_model->max_dz_thres = declare_parameter("OutpostModel.max_dz_thres", 0.05);
-    tracker_->outpost_model->yaw_diff_thres = declare_parameter("OutpostModel.yaw_diff_thres", 1.5);
-    tracker_->outpost_model->position_diff_thres = declare_parameter("OutpostModel.position_diff_thres", 0.05);
-    tracker_->outpost_model->max_match_distance = declare_parameter("OutpostModel.max_match_distance", 0.5);
-    tracker_->outpost_model->is_fit_v_yaw = declare_parameter("OutpostModel.is_fit_v_yaw", false);
 
     tracker_->use_ba_ = this->declare_parameter("use_ba", true);
 
@@ -125,7 +102,6 @@ ArmorTrackerNode::ArmorTrackerNode(const rclcpp::NodeOptions &options)
     // Measurement publisher (for debug usage)
     odd_armor_pub_ = this->create_publisher<auto_aim_interfaces::msg::TrackerInfo>("/tracker/odd_armor_info", rclcpp::SensorDataQoS());
     even_armor_pub_ = this->create_publisher<auto_aim_interfaces::msg::TrackerInfo>("/tracker/even_armor_info", rclcpp::SensorDataQoS());
-    outpose_armor_pub_ = this->create_publisher<auto_aim_interfaces::msg::TrackerInfo>("/tracker/outpose_armor_info",rclcpp::SensorDataQoS());
 
     // predict publisher (for debug usage)
     predict_pub_ = this->create_publisher<auto_aim_interfaces::msg::TrackerPredict>("/tracker/predict", rclcpp::SensorDataQoS());
@@ -202,25 +178,26 @@ void ArmorTrackerNode::armorsCallback(const auto_aim_interfaces::msg::Armors::Sh
     // if(armors_msg->armors.size() == 0) std::cout<<"追踪装甲有size() 异常 为0"<<std::endl;
 
 
-// Filter abnormal armors
+// Filter abnormal armors (vehicle-only: ignore outpost targets)
 armors_msg->armors.erase(
     std::remove_if(
         armors_msg->armors.begin(), armors_msg->armors.end(),
         [this](const auto_aim_interfaces::msg::Armor &armor) {
-                return (std::abs(armor.pose.position.z) > max_armor_z_ && armor.number != "outpost") ||
+                return armor.number == "outpost" ||
+                std::abs(armor.pose.position.z) > max_armor_z_ ||
                 Eigen::Vector2d(armor.pose.position.x, armor.pose.position.y).norm() >
                 max_armor_distance_;
             }),
     armors_msg->armors.end());
 
     // Init message
-    auto_aim_interfaces::msg::TrackerInfo odd_armor_info, even_armor_info,outpose_info;
+    auto_aim_interfaces::msg::TrackerInfo odd_armor_info, even_armor_info;
     auto_aim_interfaces::msg::TrackerPredict tracker_predict;
     auto_aim_interfaces::msg::TrackerTarget tracker_target;
 
     rclcpp::Time time = armors_msg->header.stamp;
-    odd_armor_info.header.stamp = even_armor_info.header.stamp = outpose_info.header.stamp=tracker_predict.header.stamp = tracker_target.header.stamp= time;
-    odd_armor_info.header.frame_id = even_armor_info.header.frame_id = outpose_info.header.frame_id = tracker_predict.header.frame_id = tracker_target.header.frame_id =
+    odd_armor_info.header.stamp = even_armor_info.header.stamp = tracker_predict.header.stamp = tracker_target.header.stamp = time;
+    odd_armor_info.header.frame_id = even_armor_info.header.frame_id = tracker_predict.header.frame_id = tracker_target.header.frame_id =
     target_frame_;
 
     dt_ = (time - last_time_).seconds();
@@ -228,11 +205,9 @@ armors_msg->armors.erase(
     last_time_ = time;
     tracker_->dt = dt_;
     tracker_->enemy_model->lost_thres = lost_time_thres_enemy;
-    tracker_->outpost_model->lost_thres = lost_time_thres_outpost;
     tracker_->change_armor_thres = change_target_time_thres;
     //判断是否处于跟踪状态
-    bool tracked_state = (tracker_->outpost_model->tracker_state != LOST) ||
-                         (tracker_->enemy_model->tracker_state != LOST);
+    bool tracked_state = (tracker_->enemy_model->tracker_state != LOST);
     //寻找跟踪目标
     bool success = tracker_->findTrackedArmor(armors_msg,tracked_state);
     // std::cout<<"success "<<success<<std::endl;
@@ -244,102 +219,57 @@ armors_msg->armors.erase(
     tracker_->pushTrakcer(success);
     // RCLCPP_INFO(get_logger(), "pushTrakcer!");
 
-    //根据不同类型装甲板发布跟踪消息
-    if(tracker_->trackered_enemy_id == "outpost"){
-        if(tracker_->outpost_model->tracker_state == TEMP_LOST || tracker_->outpost_model->tracker_state == TRACKING){
-            //观测信息
+    // 发布整车跟踪消息 (EnemyModel)
+    if (tracker_->enemy_model->tracker_state == TEMP_LOST ||
+        tracker_->enemy_model->tracker_state == TRACKING) {
+        const auto &pri = tracker_->enemy_model->pri_estimation;
+        const auto &post = tracker_->enemy_model->post_estimation;
 
-            // std::cout<<"发布预测信息"<<std::endl;
-            //先验估计
-            tracker_predict.enemy.position.x = tracker_->outpost_model->pri_estimation[0];
-            tracker_predict.enemy.position.y = tracker_->outpost_model->pri_estimation[2];
-            tracker_predict.enemy.position.z = tracker_->outpost_model->pri_estimation[4];
-            tracker_predict.enemy.orient_yaw = tracker_->outpost_model->pri_estimation[6];
-            tracker_predict.enemy.velocity.x = tracker_->outpost_model->pri_estimation[1];
-            tracker_predict.enemy.velocity.y = tracker_->outpost_model->pri_estimation[3];
-            tracker_predict.enemy.velocity.z = tracker_->outpost_model->pri_estimation[5];
-            tracker_predict.enemy.v_yaw = tracker_->outpost_model->pri_estimation[7]; 
-            // std::cout<<"发布预测信息"<<std::endl;
-            //后验估计
-            // std::cout<<"trackered_enemy_id: "<<tracker_->trackered_enemy_id<<std::endl;
-            tracker_target.id = tracker_->trackered_enemy_id;
-            
-            tracker_target.armors_num = tracker_->enemy_armor_num;
-            // std::cout<<"armors_num: "<<tracker_->enemy_armor_num<<std::endl;
-            tracker_target.enemy.position.x = tracker_->outpost_model->post_estimation[0];
-            tracker_target.enemy.position.y = tracker_->outpost_model->post_estimation[2];
-            tracker_target.enemy.position.z = tracker_->outpost_model->post_estimation[4];
-            tracker_target.enemy.orient_yaw = tracker_->outpost_model->post_estimation[6];
-            tracker_target.enemy.velocity.x = tracker_->outpost_model->post_estimation[1];
-            tracker_target.enemy.velocity.y = tracker_->outpost_model->post_estimation[3];
-            tracker_target.enemy.velocity.z = tracker_->outpost_model->post_estimation[5];
-            tracker_target.enemy.v_yaw = tracker_->outpost_model->post_estimation[7];// TODO:改成发拟合的转速
-            tracker_target.enemy.dz = tracker_->outpost_model->post_estimation[8];
-            tracker_target.enemy.dz2 = tracker_->outpost_model->post_estimation[9];
-            // std::cout << "tracker_target.enemy.dz: " << tracker_target.enemy.dz << std::endl;
-            tracker_target.enemy.radius_1 = tracker_->outpost_model->post_estimation[10];
-            tracker_target.enemy.radius_2 = tracker_->outpost_model->post_estimation[10];
-            tracker_target.enemy.tracking = true;
-            tracker_target.match_state = tracker_->match_state;
-            //前哨站解算不使用match_state，不对前哨站进行单装甲板锁定//?我在这说什么我怎么听不懂
-            for(size_t i = 0; i < tracker_->tracked_armors.size(); i++){
-                publishArmorInfo(outpose_info,i);
-                outpose_armor_pub_->publish(outpose_info);
-            }
-        }
-    } else {
-        // EnemyModel 分支
-        if (tracker_->enemy_model->tracker_state == TEMP_LOST ||
-            tracker_->enemy_model->tracker_state == TRACKING) {
-            const auto &pri = tracker_->enemy_model->pri_estimation;
-            const auto &post = tracker_->enemy_model->post_estimation;
+        // 先验估计
+        tracker_predict.enemy.position.x = pri[0];
+        tracker_predict.enemy.position.y = pri[2];
+        tracker_predict.enemy.position.z = pri[4];
+        tracker_predict.enemy.velocity.x = pri[1];
+        tracker_predict.enemy.velocity.y = pri[3];
+        tracker_predict.enemy.velocity.z = pri[5];
+        tracker_predict.enemy.orient_yaw = pri[6];
+        tracker_predict.enemy.v_yaw = pri[7];
+        tracker_predict.enemy.radius_1 = pri[8];
+        tracker_predict.enemy.radius_2 = pri[9];
+        tracker_predict.enemy.dz = pri[10];
 
-            // 先验估计
-            tracker_predict.enemy.position.x = pri[0];
-            tracker_predict.enemy.position.y = pri[2];
-            tracker_predict.enemy.position.z = pri[4];
-            tracker_predict.enemy.velocity.x = pri[1];
-            tracker_predict.enemy.velocity.y = pri[3];
-            tracker_predict.enemy.velocity.z = pri[5];
-            tracker_predict.enemy.orient_yaw = pri[6];
-            tracker_predict.enemy.v_yaw = pri[7];
-            tracker_predict.enemy.radius_1 = pri[8];
-            tracker_predict.enemy.radius_2 = pri[9];
-            tracker_predict.enemy.dz = pri[10];
+        // 后验估计
+        tracker_target.id = tracker_->trackered_enemy_id;
+        tracker_target.type = tracker_->trackered_armor_type;
+        tracker_target.armors_num = tracker_->enemy_armor_num;
+        tracker_target.dt = dt_;
+        tracker_target.lost_time = tracker_->enemy_model->lost_count;
+        tracker_target.match_state = tracker_->match_state;
 
-            // 后验估计
-            tracker_target.id = tracker_->trackered_enemy_id;
-            tracker_target.type = tracker_->trackered_armor_type;
-            tracker_target.armors_num = tracker_->enemy_armor_num;
-            tracker_target.dt = dt_;
-            tracker_target.lost_time = tracker_->enemy_model->lost_count;
-            tracker_target.match_state = tracker_->match_state;
+        tracker_target.enemy.position.x = post[0];
+        tracker_target.enemy.position.y = post[2];
+        tracker_target.enemy.position.z = post[4];
+        tracker_target.enemy.velocity.x = post[1];
+        tracker_target.enemy.velocity.y = post[3];
+        tracker_target.enemy.velocity.z = post[5];
+        tracker_target.enemy.a_x = tracker_->accelerator_model->getAx();
+        tracker_target.enemy.a_y = tracker_->accelerator_model->getAy();
+        tracker_target.enemy.orient_yaw = post[6];
+        tracker_target.enemy.v_yaw = post[7];
+        tracker_target.enemy.radius_1 = post[8];
+        tracker_target.enemy.radius_2 = post[9];
+        tracker_target.enemy.dz = post[10];
+        tracker_target.enemy.xy_norm = std::hypot(post[0], post[2]);
+        tracker_target.enemy.v_xy_norm = std::hypot(post[1], post[3]);
+        tracker_target.enemy.tracking = true;
 
-            tracker_target.enemy.position.x = post[0];
-            tracker_target.enemy.position.y = post[2];
-            tracker_target.enemy.position.z = post[4];
-            tracker_target.enemy.velocity.x = post[1];
-            tracker_target.enemy.velocity.y = post[3];
-            tracker_target.enemy.velocity.z = post[5];
-            tracker_target.enemy.a_x = tracker_->accelerator_model->getAx();
-            tracker_target.enemy.a_y = tracker_->accelerator_model->getAy();
-            tracker_target.enemy.orient_yaw = post[6];
-            tracker_target.enemy.v_yaw = post[7];
-            tracker_target.enemy.radius_1 = post[8];
-            tracker_target.enemy.radius_2 = post[9];
-            tracker_target.enemy.dz = post[10];
-            tracker_target.enemy.xy_norm = std::hypot(post[0], post[2]);
-            tracker_target.enemy.v_xy_norm = std::hypot(post[1], post[3]);
-            tracker_target.enemy.tracking = true;
-
-            for (size_t i = 0; i < tracker_->tracked_armors.size(); i++) {
-                if (tracker_->tracked_armors[i].index_of_enemy % 2 == 0) {
-                    publishArmorInfo(even_armor_info, static_cast<int>(i));
-                    even_armor_pub_->publish(even_armor_info);
-                } else {
-                    publishArmorInfo(odd_armor_info, static_cast<int>(i));
-                    odd_armor_pub_->publish(odd_armor_info);
-                }
+        for (size_t i = 0; i < tracker_->tracked_armors.size(); i++) {
+            if (tracker_->tracked_armors[i].index_of_enemy % 2 == 0) {
+                publishArmorInfo(even_armor_info, static_cast<int>(i));
+                even_armor_pub_->publish(even_armor_info);
+            } else {
+                publishArmorInfo(odd_armor_info, static_cast<int>(i));
+                odd_armor_pub_->publish(odd_armor_info);
             }
         }
     }
@@ -411,16 +341,11 @@ void ArmorTrackerNode::publishMarkers(const auto_aim_interfaces::msg::TrackerTar
         double xc = tracker_target.enemy.position.x, yc = tracker_target.enemy.position.y, za = tracker_target.enemy.position.z;
         double vx = tracker_target.enemy.velocity.x, vy = tracker_target.enemy.velocity.y, vz = tracker_target.enemy.velocity.z;
         double dz = tracker_target.enemy.dz;
-        double dz2 = tracker_target.enemy.dz2;
 
         position_marker_.action = visualization_msgs::msg::Marker::ADD;
         position_marker_.pose.position.x = xc;
         position_marker_.pose.position.y = yc;
         position_marker_.pose.position.z = za;
-        if(tracker_target.id == "outpost")
-        {
-            position_marker_.pose.position.z = za;
-        }
         linear_v_marker_.action = visualization_msgs::msg::Marker::ADD;
         linear_v_marker_.points.clear();
         linear_v_marker_.points.emplace_back(position_marker_.pose.position);
@@ -445,29 +370,16 @@ void ArmorTrackerNode::publishMarkers(const auto_aim_interfaces::msg::TrackerTar
         double r = 0;
         for (size_t i = 0; i < a_n; i++) {
             double tmp_yaw = orient_yaw + i * (2 * M_PI / a_n);
-            // Only 4 armors has 2 radius and height
-            if (a_n == 4) {
-                r = is_current_pair ? r1 : r2;
-                p_a.z = za + (is_current_pair ? 0 : dz);
-                is_current_pair = !is_current_pair;
-            } else if(a_n == 3) {
-                r = r1;
-                // 对于前哨站(outpost)只有3个装甲板的情况
-                p_a.z = za;
-                if (i == 1) {
-                    p_a.z += dz;
-                }
-                else if (i == 2) {
-                    p_a.z += dz2;
-                }
-            }
+            r = is_current_pair ? r1 : r2;
+            p_a.z = za + (is_current_pair ? 0 : dz);
+            is_current_pair = !is_current_pair;
             p_a.x = xc - r * cos(tmp_yaw);
             p_a.y = yc - r * sin(tmp_yaw);
 
             enemy_marker_.id = i;
             enemy_marker_.pose.position = p_a;
             tf2::Quaternion q;
-            q.setRPY(0, tracker_target.id == "outpost" ? -0.26 : 0.26, tmp_yaw);
+            q.setRPY(0, 0.26, tmp_yaw);
             enemy_marker_.pose.orientation = tf2::toMsg(q);
             marker_array.markers.emplace_back(enemy_marker_);
         }
@@ -562,45 +474,6 @@ ArmorTrackerNode::onSetParameters(std::vector<rclcpp::Parameter> parameters)
             tracker_->accelerator_model->q_v_a = param.as_double();
         } else if (name == "AcceleratorModel.r_v") {
             tracker_->accelerator_model->r_v = param.as_double();
-        } else if (name == "OutpostModel.q_theta") {
-            tracker_->outpost_model->q_theta = param.as_double();
-        } else if (name == "OutpostModel.q_omega") {
-            tracker_->outpost_model->q_omega = param.as_double();
-        } else if (name == "OutpostModel.q_xy") {
-            tracker_->outpost_model->q_xy = param.as_double();
-        } else if (name == "OutpostModel.q_z") {
-            tracker_->outpost_model->q_z = param.as_double();
-        } else if (name == "OutpostModel.q_radius") {
-            tracker_->outpost_model->q_radius = param.as_double();
-        } else if (name == "OutpostModel.q_orient_yaw") {
-            tracker_->outpost_model->q_orient_yaw = param.as_double();
-        } else if (name == "OutpostModel.q_dz") {
-            tracker_->outpost_model->q_dz = param.as_double();
-        } else if (name == "OutpostModel.r_yaw") {
-            tracker_->outpost_model->r_yaw = param.as_double();
-        } else if (name == "OutpostModel.r_picth") {
-            tracker_->outpost_model->r_picth = param.as_double();
-        } else if (name == "OutpostModel.r_distance") {
-            tracker_->outpost_model->r_distance = param.as_double();
-        } else if (name == "OutpostModel.r_orient_yaw") {
-            tracker_->outpost_model->r_orient_yaw = param.as_double();
-        } else if (name == "OutpostModel.lost_time_thres") {
-            lost_time_thres_outpost = param.as_double();
-            tracker_->outpost_model->lost_thres = lost_time_thres_outpost;
-        } else if (name == "OutpostModel.tracking_thres") {
-            tracker_->outpost_model->tracking_thres = static_cast<int>(param.as_int());
-        } else if (name == "OutpostModel.yaw_diff_thres") {
-            tracker_->outpost_model->yaw_diff_thres = param.as_double();
-        } else if (name == "OutpostModel.min_dz_thres") {
-            tracker_->outpost_model->min_dz_thres = param.as_double();
-        } else if (name == "OutpostModel.max_dz_thres") {
-            tracker_->outpost_model->max_dz_thres = param.as_double();
-        } else if (name == "OutpostModel.position_diff_thres") {
-            tracker_->outpost_model->position_diff_thres = param.as_double();
-        } else if (name == "OutpostModel.max_match_distance") {
-            tracker_->outpost_model->max_match_distance = param.as_double();
-        } else if (name == "OutpostModel.is_fit_v_yaw") {
-            tracker_->outpost_model->is_fit_v_yaw = param.as_bool();
         }
     }
     

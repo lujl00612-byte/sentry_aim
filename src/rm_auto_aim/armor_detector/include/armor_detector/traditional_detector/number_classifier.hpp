@@ -48,8 +48,7 @@ public:
     int enemy_invincible[7] = {0,0,0,0,0,0,0};
     uint8_t enemy_status;
 
-    int shoot_mode;//默认0为保持自瞄模式，1为打符模式，2为打前哨站
-    bool only_outpost = false;// 仅保留前哨站目标
+    int shoot_mode;//默认0为保持自瞄模式，1为打符模式
 
     std::string writePath, name;
     int count, number;

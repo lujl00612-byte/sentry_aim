@@ -14,7 +14,6 @@ shoot_speed(23.0),
 dt(0.0)
 {
     this->enemy_model = std::make_unique<EnemyModel>();
-    this->outpost_model = std::make_unique<OutpostModel>();
     this->accelerator_model = std::make_unique<AcceleratorModel>();
     this->small_pts_pnp_ = rps::auto_aim::Armor::buildObjectPoints<cv::Point3f>(SMALL_ARMOR_WIDTH, SMALL_ARMOR_HEIGHT);
     this->large_pts_pnp_ = rps::auto_aim::Armor::buildObjectPoints<cv::Point3f>(LARGE_ARMOR_WIDTH, LARGE_ARMOR_HEIGHT);
@@ -106,7 +105,7 @@ bool Tracker::findTrackedArmor( const auto_aim_interfaces::msg::Armors::SharedPt
         changed_tracked_armor = false;
     }
 
-    enemy_armor_num = (trackered_enemy_id == "outpost") ? OUTPOST_3 : NORMAL_4;
+    enemy_armor_num = NORMAL_4;
 
     return true;
 }
@@ -150,73 +149,36 @@ bool Tracker::updateTrackedArmor(const auto_aim_interfaces::msg::Armors::SharedP
  */
 void Tracker::pushTrakcer(const bool& success){
     if(changed_tracked_armor && success){
-        if(trackered_enemy_id == "outpost"){
-            enemy_model->reset();
-            accelerator_model->reset();
-            if(!tracked_armors.empty()){
-                outpost_model->init(tracked_armors);
-            }else{
-                outpost_model->tracker_state = LOST;
-                outpost_model->direction_data_.clear();
-                outpost_model->outpost_direction_ = Direction::UNKNOWN;
-                outpost_model->detect_count = 0;
-                outpost_model->lost_count = 0.0;
-            }
+        accelerator_model->reset();
+        if(!tracked_armors.empty()){
+            enemy_model->init(tracked_armors, match_state);
         }else{
-            outpost_model->tracker_state = LOST;
-            outpost_model->direction_data_.clear();
-            outpost_model->outpost_direction_ = Direction::UNKNOWN;
-            outpost_model->detect_count = 0;
-            outpost_model->lost_count = 0.0;
-            accelerator_model->reset();
-            if(!tracked_armors.empty()){
-                enemy_model->init(tracked_armors, match_state);
-            }else{
-                enemy_model->reset();
-            }
+            enemy_model->reset();
         }
         changed_tracked_armor = false;
     }else{
-        if(trackered_enemy_id == "outpost"){
-            if(outpost_model->tracker_state == LOST){
-                if(success && !tracked_armors.empty()){
-                    enemy_model->reset();
-                    accelerator_model->reset();
-                    outpost_model->init(tracked_armors);
-                }
-            }else{
-                outpost_model->update(tracked_armors, match_state, dt);
-                updateTrackerState(outpost_model, outpost_model->matched);
+        if(enemy_model->tracker_state == LOST){
+            if(success && !tracked_armors.empty()){
+                enemy_model->init(tracked_armors, match_state);
+                accelerator_model->reset();
             }
         }else{
+            const TrackerState prev_state = enemy_model->tracker_state;
+            enemy_model->update(tracked_armors, match_state, dt);
+            updateTrackerState(enemy_model, enemy_model->matched);
+
             if(enemy_model->tracker_state == LOST){
-                if(success && !tracked_armors.empty()){
-                    outpost_model->tracker_state = LOST;
-                    outpost_model->direction_data_.clear();
-                    outpost_model->outpost_direction_ = Direction::UNKNOWN;
-                    outpost_model->detect_count = 0;
-                    outpost_model->lost_count = 0.0;
-                    enemy_model->init(tracked_armors, match_state);
+                accelerator_model->reset();
+            }else{
+                if(prev_state != DETECTING && enemy_model->tracker_state == DETECTING){
                     accelerator_model->reset();
                 }
-            }else{
-                const TrackerState prev_state = enemy_model->tracker_state;
-                enemy_model->update(tracked_armors, match_state, dt);
-                updateTrackerState(enemy_model, enemy_model->matched);
-
-                if(enemy_model->tracker_state == LOST){
-                    accelerator_model->reset();
+                Eigen::VectorXd velocity_c(Z_N_ACCELERATOR);
+                velocity_c << enemy_model->post_estimation(1), enemy_model->post_estimation(3);
+                if(accelerator_model->isInitialized()){
+                    accelerator_model->update(velocity_c, dt);
                 }else{
-                    if(prev_state != DETECTING && enemy_model->tracker_state == DETECTING){
-                        accelerator_model->reset();
-                    }
-                    Eigen::VectorXd velocity_c(Z_N_ACCELERATOR);
-                    velocity_c << enemy_model->post_estimation(1), enemy_model->post_estimation(3);
-                    if(accelerator_model->isInitialized()){
-                        accelerator_model->update(velocity_c, dt);
-                    }else{
-                        accelerator_model->init(velocity_c);
-                    }
+                    accelerator_model->init(velocity_c);
                 }
             }
         }

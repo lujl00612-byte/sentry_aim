@@ -77,7 +77,6 @@ private:
     // Tracker publisher
     rclcpp::Publisher<auto_aim_interfaces::msg::TrackerInfo>::SharedPtr odd_armor_pub_;
     rclcpp::Publisher<auto_aim_interfaces::msg::TrackerInfo>::SharedPtr even_armor_pub_;
-    rclcpp::Publisher<auto_aim_interfaces::msg::TrackerInfo>::SharedPtr outpose_armor_pub_;
     rclcpp::Publisher<auto_aim_interfaces::msg::TrackerPredict>::SharedPtr predict_pub_;
     rclcpp::Publisher<auto_aim_interfaces::msg::TrackerTarget>::SharedPtr target_pub_;
     rclcpp::Publisher<auto_aim_interfaces::msg::Armors>::SharedPtr armors_pub_;
@@ -97,7 +96,7 @@ private:
         on_set_parameters_callback_handle_;
     // Maximum allowable armor distance in the XOY plane
     double max_armor_distance_;
-    // Maximum allowable armor absolute height (m) for non-outpost targets
+    // Maximum allowable armor absolute height (m)
     double max_armor_z_;
 
     // The time when the last message was received
@@ -111,8 +110,6 @@ private:
     // Enemy model
     double lost_time_thres_enemy;
     double change_target_time_thres;
-    // Outpost model
-    double lost_time_thres_outpost;
 
     std::unique_ptr <Tracker> tracker_;
     bool debug_;

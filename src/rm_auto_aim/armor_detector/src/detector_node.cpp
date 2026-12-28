@@ -404,17 +404,6 @@ void ArmorDetectorNode::targetPoseCallback(const auto_aim_interfaces::msg::Targe
 
 void ArmorDetectorNode::trackerMsgCallback(const auto_aim_interfaces::msg::TrackerTarget::SharedPtr &msg) {
     tracker_msg_ = *msg;
-    bool is_outpost = (msg->id == "outpost");
-    if (use_net_) {
-        if (neural_net_detector_ && neural_net_detector_->a_traditional_detector_ &&
-            neural_net_detector_->a_traditional_detector_->classifier) {
-            neural_net_detector_->a_traditional_detector_->classifier->only_outpost = is_outpost;
-        }
-    } else {
-        if (traditional_detector_ && traditional_detector_->classifier) {
-            traditional_detector_->classifier->only_outpost = is_outpost;
-        }
-    }
 }
 
 void ArmorDetectorNode::imageCallback() {

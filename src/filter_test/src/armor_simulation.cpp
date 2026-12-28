@@ -212,57 +212,6 @@ void ArmorSimulation::publishSimulation() {
           armor_marker_.pose.orientation = tf2::toMsg(q);
           marker_array_.markers.emplace_back(armor_marker_);
       }
-    }else if(mode=="outpost"){
-      //前哨站
-      // z1 = 1.416;   //车在台阶下时地面到前哨站最低装甲板的纵坐标   //很遗憾，车车不会抬头，看不见前哨，，，
-      for (size_t i = 0; i < 3; i++)
-      {
-          auto_aim_interfaces::msg::Armor armor;
-          double armor_yaw = yaw + i * 2* M_PI / 3;
-          double r = 0.2765;
-          double armor_z = z1;
-          if(i == 1)  armor_z+=0.1;
-          if(i == 2)  armor_z-=0.1;
-          //TODO: 更改噪声方式
-            double armor_x = x - cos(armor_yaw) * r ;
-            double armor_y = y - sin(armor_yaw) * r ;
-            armor.pose.position.x = armor_x;
-            armor.pose.position.y = armor_y;
-            armor.pose.position.z = armor_z;
-          if(using_noise){
-            addNoiseToPose(armor);
-          }
-
-
-          tf2::Quaternion q;
-          q.setRPY(0, -0.26, angles::normalize_angle(armor_yaw));
-          armor.pose.orientation = tf2::toMsg(q);
-
-          if(angles::normalize_angle(armor_yaw) < M_PI_4 * 1.2  && 
-              angles::normalize_angle(armor_yaw) > - M_PI_4 * 1.2 ){
-            armor.type = "small";
-            armor.priority = 2;
-            armor.number = "outpost";
-            armor.detected_points = 
-                calculateArmorCorners(armor,armor_yaw,-0.26);
-            armors_msg.armors.push_back(armor);
-            sim_msg.armors.armors.push_back(armor);
-            // RCLCPP_INFO(this->get_logger(), 
-            // "第%ld个装甲板,x: %f,y: %f,z: %f,armor_yaw: %f", 
-            //                           i, 
-            //                           armor.pose.position.x,
-            //                           armor.pose.position.y,
-            //                           armor.pose.position.z,
-            //                           armor_yaw);
-          }
-
-
-          armor_marker_.id++;
-          armor_marker_.pose = armor.pose;        
-          q.setRPY(0, -0.26, angles::normalize_angle(armor_yaw));//弧度制
-          armor_marker_.pose.orientation = tf2::toMsg(q);
-          marker_array_.markers.emplace_back(armor_marker_);
-      }
     }else{
       RCLCPP_INFO(this->get_logger(), "mode error");
     }
@@ -349,7 +298,6 @@ void ArmorSimulation::publishSimulation() {
     position_marker_.pose.position.x = x;
     position_marker_.pose.position.y = y;
     position_marker_.pose.position.z = (z1+z2)/2;
-    if(mode == "outpost")     position_marker_.pose.position.z = z1+0.1;
 
     auto armors_msg_ptr = std::make_shared<auto_aim_interfaces::msg::Armors>(armors_msg);
     removeZeroPointArmors(armors_msg_ptr);

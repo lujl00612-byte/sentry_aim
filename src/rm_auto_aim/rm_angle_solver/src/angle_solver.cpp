@@ -243,72 +243,6 @@ void AngleSolver::enemyModelSolver(const auto_aim_interfaces::msg::TrackerTarget
     this->last_target_armor_index_ = this->target_armor_index;
 }
 
-void AngleSolver::outpostModelSolver(const auto_aim_interfaces::msg::TrackerTarget &msg){
-    const auto_aim_interfaces::msg::EnemyInfo enemy_msg = msg.enemy;
-    // TargetArmor chosen_armor;
-    this->calculateHitTime(enemy_msg, 2);
-    this->hit_armor = this->getClosestArmor(enemy_msg, this->hit_time, this->switch_threshold);
-    int aim_armor_index = this->hit_armor.index;
-    if(this->program_mode_ != MODE::HERO_MODE){
-        target_armor_index = this->hit_armor.index;
-        this->target_gimbal_pose = 
-            solve_angles_by_correct(Eigen::Vector3d{this->hit_armor.x, 
-                                                    this->hit_armor.y, 
-                                                    this->hit_armor.z},
-                                    this->shoot_speed,
-                                    this->bullet_type,
-                                    this->yaw_offset,
-                                    this->pitch_offset);
-
-    }else{
-        this->target_armor_index = this->hit_armor.index;
-        double aim_z = this->hit_armor.z;
-        if(abs(enemy_msg.v_yaw) > 2  && 
-            program_mode_ == MODE::HERO_MODE &&
-            this->output_attack_only_){
-            double z_offsets[3] = {0, enemy_msg.dz, enemy_msg.dz2};
-            int lowest_idx = 0;
-            for (int i = 1; i < 3; i++) {
-                if (z_offsets[i] < z_offsets[lowest_idx]) {
-                    lowest_idx = i;
-                }
-            }
-            aim_z = this->hit_armor.z + z_offsets[lowest_idx] - z_offsets[this->target_armor_index % 3];
-            aim_armor_index = lowest_idx;
-        }
-        this->target_gimbal_pose = 
-            solve_angles_by_correct(Eigen::Vector3d{this->hit_armor.x, 
-                                                    this->hit_armor.y, 
-                                                    aim_z},
-                                    this->shoot_speed,
-                                    this->bullet_type,
-                                    this->yaw_offset,
-                                    this->pitch_offset);
-    }
-    Eigen::Vector2d predict_center = this->predictCenter(enemy_msg,this->hit_time);
-    Eigen::Vector2d vector_c = predict_center;
-    Eigen::Vector2d vector_a(vector_c[0] - this->hit_armor.x, vector_c[1] - this->hit_armor.y);
-    this->abs_angle = (acos((vector_c[0] * vector_a[0] + vector_c[1] * vector_a[1]) / 
-                        (this->getHoriDistance(vector_c) * this->getHoriDistance(vector_a)))
-                        )/M_PI*180;
-    bool armor_angle_ok = this->abs_angle < this->outpost_aim_angle_tolerance ? true : false;
-    bool robot_angle_ok = this->isGimbalAngleOk
-            (this->hit_armor,this->target_gimbal_pose,this->cur_gimbal_pose,this->max_tracking_error);
-    // std::cout<<"robot_angle_ok:"<<robot_angle_ok<<std::endl;
-    this->is_gimbal_rotate = false;
-    // std::cout<<"is_gimbal_rotate: "<<is_gimbal_rotate<<std::endl;
-    // std::cout<<"-----------------------------------"<<std::endl;
-    bool attack_lower_ok = ((this->target_armor_index ) % 3   == aim_armor_index);
-    if(armor_angle_ok && 
-        robot_angle_ok && 
-        !this->is_gimbal_rotate && 
-        (program_mode_ == MODE::HERO_MODE ? attack_lower_ok : true)){
-        this->enable_shoot = true;
-    }else{
-        this->enable_shoot = false;
-    }
-}
-
 void AngleSolver::calculateHitTime(const auto_aim_interfaces::msg::EnemyInfo &enemy_msg, const int &max_iter) {
     const int iters = std::max(1, max_iter);
 
@@ -326,13 +260,9 @@ void AngleSolver::calculateHitTime(const auto_aim_interfaces::msg::EnemyInfo &en
         enemy_msg_pre.orient_yaw = enemy_msg.orient_yaw + enemy_msg.v_yaw * this->hit_time;
     }
 
-    // 2. Center-locking anti-spin ballistic flight time
-    const double avg_r = (this->armors_num == NORMAL_4)
-        ? std::max(0.0, 0.5 * (enemy_msg.radius_1 + enemy_msg.radius_2))
-        : std::max(0.0, enemy_msg.radius_1);
-    const double avg_z = (this->armors_num == NORMAL_4)
-        ? (enemy_msg.position.z + 0.5 * enemy_msg.dz)
-        : enemy_msg.position.z;
+    // 2. Center-locking anti-spin ballistic flight time (4-armor vehicle)
+    const double avg_r = std::max(0.0, 0.5 * (enemy_msg.radius_1 + enemy_msg.radius_2));
+    const double avg_z = enemy_msg.position.z + 0.5 * enemy_msg.dz;
 
     double xc = enemy_msg.position.x;
     double yc = enemy_msg.position.y;
@@ -363,23 +293,9 @@ TargetArmors AngleSolver::predictArmors(const auto_aim_interfaces::msg::EnemyInf
     double r = 0;
     for (size_t i = 0; i < static_cast<size_t>(this->armors_num); i++) {
       double tmp_yaw = msg.orient_yaw + msg.v_yaw * predict_time + i * (2 * M_PI / this->armors_num);
-      // Only 4 armors has 2 radius and height
-        if (this->armors_num == 4) {
-            r = is_current_pair ? msg.radius_1 : msg.radius_2;
-            target_armors[i].z = msg.position.z + (is_current_pair ? 0 : msg.dz);
-            is_current_pair = !is_current_pair;
-        }else{
-            r = msg.radius_1;
-            target_armors[i].z = msg.position.z;
-            if (i == 1) 
-            {
-                target_armors[i].z += msg.dz;
-            }
-            else if (i == 2) 
-            {
-                target_armors[i].z += msg.dz2;
-            }
-        }
+        r = is_current_pair ? msg.radius_1 : msg.radius_2;
+        target_armors[i].z = msg.position.z + (is_current_pair ? 0 : msg.dz);
+        is_current_pair = !is_current_pair;
         target_armors[i].index = static_cast<int>(i);
         target_armors[i].x = predict_center[0] - r * cos(tmp_yaw);
         target_armors[i].y = predict_center[1] - r * sin(tmp_yaw);

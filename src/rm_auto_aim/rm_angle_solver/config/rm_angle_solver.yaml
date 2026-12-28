@@ -25,12 +25,8 @@
     switch_threshold: 8
     #强制允许发射的目标旋转速度最大值，弧度制
     force_aim_palstance_threshold: 0.8
-    #击打前哨站时判断可发弹的最大位置差值忍耐值,m
-    aim_position_tolerance: 0.08
     #自动击发时目标装甲板绝对偏角最大值，角度制
     aim_angle_tolerance: 35
-    #前哨模式自动击发时目标装甲板绝对偏角最大值，角度制
-    outpost_aim_angle_tolerance: 40
     #自动击发位姿偏差最大值，弧度制
     aim_pose_tolerance: 0.08
     #跟随圆心自动击发目标偏角判断，角度制
