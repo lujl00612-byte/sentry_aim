@@ -1,3 +1,103 @@
+# 哨兵自瞄部署与运维速查（MiniPC / NUC）
+
+> 本仓库基于上游 RPS26 开源自瞄，面向 **哨兵机器人（NUC / ROS 2 Jazzy + OpenVINO + 0x5A 串口协议）** 做了完整适配与实弹调优。
+
+## 哨兵专项更新内容（相对上游 RPS26 开源版）
+
+- **整车跟踪与反陀螺火控补全**
+  - 补全 11 维整车跟踪 EKF（`EnemyModel`）与加速度模型（`AcceleratorModel`），以及 `enemyModelSolver`（追板/锁中心双模式）与 RK4 空气阻力飞行时间解算。
+  - 适配 NUC 无独显环境（ROS 2 Jazzy + OpenVINO）与哨兵 8mm 相机标定内参及 `odom_aim2camera` 外参。
+- **哨兵 0x5A 串口协议与起速保护**
+  - 重构 `rm_serial_driver` 适配哨兵 0x5A 滑窗帧同步协议（`SendDataImu_s` / `ReceiveDataRobotCmd_s`，CRC8 + CRC16），支持无目标时保持当前角防回零。
+  - 放宽下行保底心跳触发阈值至 `55 ms`（低于下位机 `120 ms` 超时，避免正常帧间隔期间误插断控帧）。
+  - 新增摩擦轮 `0 → 1` 上电起速禁火保护（`sentry_fric_spinup_delay: 0.45 s`），避免起手前 1~2 发摩擦轮未起速导致低速掉弹。
+- **反陀螺过 yaw、切板禁火与 3m 实弹弹道调优**
+  - 解耦 `enemyModelSolver` 提前切板角 `switch_threshold` 与防抖迟滞（固定 `≤ 2°`），修复 `getClosestArmor()` 索引偏置与 `armor_pose_estimator` 两处 `roll` 判断漏写 `std::abs()` 的问题。
+  - 收紧 `EnemyModel` 滤波参数（`q_xy_min: 0.15`、`q_xy_max: 3.0`、`q_orient_yaw: 8.0`、`r_yaw: 0.0015`、`max_radius: 0.34`、`q_radius: 0.002`），抑制单双板切换时旋转速度泄漏进 `v_x / v_y` 引发的过 yaw 尖峰。
+  - 新增 `use_rotate_holdoff: true` 补全 0x5A 不上报弹频时的切板回转禁火逻辑，并将 `max_tracking_error` 由 `3.0` 收紧至 `1.4`，减少切板瞬间打进麦轮/车角。
+  - 基于 3m / `0.4 转/s` / `21 m/s` 50 发实弹复盘校准 `pitch_offset: -0.4`、`yaw_offset: 0.1`、`send_to_fire: 0.045` 与默认弹速 `21.0 m/s`。
+- **哨兵现场调试与运维工具**
+  - 新增 `rm_web_visualizer` Web 实时监控面板（`:8080` 实时叠加图 + 延迟/EKF/Yaw 曲线）。
+  - 新增 `run_sentry.sh` 一键启动脚本与 `systemd/` 系统级开机自启动脚本（支持无显示器上电自启）。
+
+## 1. 拉取、编译与手动运行
+
+```bash
+cd ~/auto_aim_rps26
+git pull origin master
+
+# 一键编译（自动激活 ROS 2 Jazzy + OpenVINO 环境）
+./build.sh
+
+# 手动前台启动（适合现场调参）
+./run_sentry.sh
+```
+
+> 仅修改单个功能包时可加速增量编译，例如：
+> `colcon build --symlink-install --packages-select rm_angle_solver rm_serial_driver rm_vision_bringup --cmake-args -DCMAKE_BUILD_TYPE=Release -DUSE_OPENVINO=ON -DSophus_DIR=/usr/local/share/sophus/cmake`
+
+## 2. 开机自启动（systemd 系统级服务）
+
+服务定义位于 [systemd/rm-auto-aim.service](systemd/rm-auto-aim.service)，以 `multi-user.target` 运行，**无需登录桌面 GUI 即可上电自启**，异常退出 3 秒自动拉起，附带串口/USB 相机/核显权限（`dialout plugdev video render`）。
+
+```bash
+# 安装并启用开机自启（当前终端如正在跑 ./run_sentry.sh 不会冲突）
+~/auto_aim_rps26/systemd/install_autostart.sh
+
+# 或者：先停掉手动运行的 ./run_sentry.sh，再安装并立即启动
+~/auto_aim_rps26/systemd/install_autostart.sh --now
+
+# 取消并移除开机自启
+~/auto_aim_rps26/systemd/uninstall_autostart.sh
+```
+
+### 常用服务管理命令
+
+```bash
+sudo systemctl status rm-auto-aim     # 查看运行状态
+sudo systemctl start rm-auto-aim      # 启动服务
+sudo systemctl restart rm-auto-aim    # 改参/重编后重启
+sudo systemctl stop rm-auto-aim       # 停止服务（手动调试前执行）
+journalctl -u rm-auto-aim -f          # 查看实时运行日志
+```
+
+## 3. Web 实时监控面板
+
+启动自瞄后自动拉起 `rm_web_visualizer` 节点，同局域网浏览器访问：
+
+```text
+http://<MiniPC_IP>:8080   # 例：http://192.168.3.212:8080
+```
+
+可实时查看 `/detector/result_img/compressed` 叠加画面、链路延迟、弹速、EKF 状态（距离 / 转速 `v_yaw` / 预测时间）及 `Send Yaw / Recv Yaw / Yaw Error` 实时曲线。
+
+## 4. 关键配置文件与调参速查
+
+| 配置文件 | 主要用途 |
+| :--- | :--- |
+| [node_params.yaml](src/rm_vision_bringup/config/node_params.yaml) | 串口协议、识别参数、整车 EKF (`EnemyModel`)、弹道与火控参数 |
+| [launch_params.yaml](src/rm_vision_bringup/config/launch_params.yaml) | 云台到相机外参 `odom_aim2camera`（`xyz` / `rpy`） |
+| [camera_info.yaml](src/rm_vision_bringup/config/camera_info.yaml) | 相机标定内参与畸变系数 |
+
+常用火控与串口参数（位于 `node_params.yaml`）：
+
+- **串口与摩擦轮 (`/rm_serial_driver`)**
+  - `device_name`：默认 `/dev/ttyACM0`（udev 已配置固定软链 `/dev/sentry_lower`）
+  - `default_shoot_speed`：0x5A 协议不上报弹速时的默认弹速（当前 `21.0 m/s`）
+  - `sentry_fric_on_mode`：`"always"` 常开（当前默认）/ `"control"` 锁敌开摩擦轮 / `"never"` 关闭
+  - `sentry_fric_spinup_delay`：摩擦轮 `0 -> 1` 上电起速禁火时长（当前 `0.45 s`，防止前 1~2 发低速掉弹）
+  - `timestamp_offset`：IMU 与相机曝光时间软同步偏置（当前 `0.0043 s`）
+- **弹道与火控 (`/rm_angle_solver`)**
+  - `yaw_offset` / `pitch_offset`：静态角度偏置（角度制，左偏为正 / 抬头为正；当前 `0.1` / `-0.4`）
+  - `send_to_fire`：发送指令到弹丸出膛的延时补偿（当前 `0.045 s`，陀螺欠超前调大、过超前调小）
+  - `switch_threshold`：旋转提前切板角（角度制，当前 `10.0°`；代码已将防抖迟滞解耦为 `≤ 2°`）
+  - `use_rotate_holdoff`：强制启用切板回转禁火保护（`true`，按 `A * yaw_step_deg + B` 停火等云台到位，适配 0x5A 不上报弹频）
+  - `max_tracking_error`：云台跟踪允许开火误差系数（当前 `1.4`，防止枪口偏出装甲板时开火）
+- **识别颜色 (`/armor_detector`)**
+  - `use_serial_color`：0x5A 协议不含颜色字段时固定 `false`，由 `default_detect_color` 决定（`0=蓝方, 1=红方`）
+
+---
+
 # 【RM2026】RPS前哨站15s速推+打车自瞄部分开源
 
 ## 项目亮点
